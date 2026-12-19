@@ -183,16 +183,27 @@ function step(dt){
   const stall=P.spd<27;
   P.hdg=(P.hdg+Math.tan(P.roll*D2R)*26*dt*(46/Math.max(24,P.spd))+360)%360;
   P.vs=Math.sin(P.pitch*D2R)*P.spd-(stall?(27-P.spd)*0.85:0);
-  const a=P.hdg*D2R;
+  const a=P.hdg*D2R,px0=P.x,py0=P.y,pz0=P.z;
   P.x+=Math.sin(a)*P.spd*dt;P.z+=Math.cos(a)*P.spd*dt;P.y+=P.vs*dt;
   P.y=Math.min(P.y,720);
   fuel=Math.max(0,fuel-dt*(0.16+P.thr*0.34));
   if(fuel<=0){P.thr=0;if(P.spd<20&&P.y<60){finish(false,'Out of fuel over dark water — the post goes by boat tonight.');return;}}
   if(engOsc){engOsc.frequency.value=52+P.thr*74+(storm?6:0);engGain.gain.value=0.028+P.thr*0.05;}
-  /* rings: the next gold ring, in order, 18 in all */
+  /* rings: true plane crossing — segment prev->now must pierce the ring disc.
+     Ring normal = route direction (previous ring/start -> this ring), so
+     brushing past the rim or orbiting inside the sphere no longer counts. */
   if(ringIdx<RINGS.length){
-    const r=RINGS[ringIdx],dx=P.x-r.x,dy=P.y-r.y,dz=P.z-r.z;
-    if(dx*dx+dy*dy+dz*dz<r.r*r.r){
+    const r=RINGS[ringIdx],pr=ringIdx>0?RINGS[ringIdx-1]:{x:0,y:235,z:-900};
+    let nx=r.x-pr.x,ny=r.y-pr.y,nz=r.z-pr.z;const nl=Math.hypot(nx,ny,nz)||1;nx/=nl;ny/=nl;nz/=nl;
+    const d0=(px0-r.x)*nx+(py0-r.y)*ny+(pz0-r.z)*nz;
+    const d1=(P.x-r.x)*nx+(P.y-r.y)*ny+(P.z-r.z)*nz;
+    let threaded=false;
+    if(d0!==d1&&((d0<0&&d1>=0)||(d0>0&&d1<=0))){
+      const t=d0/(d0-d1),hx=px0+(P.x-px0)*t-r.x,hy=py0+(P.y-py0)*t-r.y,hz=pz0+(P.z-pz0)*t-r.z;
+      const axial=hx*nx+hy*ny+hz*nz;
+      threaded=(hx*hx+hy*hy+hz*hz-axial*axial)<r.r*r.r;
+    }
+    if(threaded){
       r.done=true;ringIdx++;score+=250;chime(740,0.3);setTimeout(()=>chime(990,0.35),110);
       say(ringIdx>=RINGS.length?'All 18 rings threaded! Land on any of the 3 lit runways.':
           'Ring '+ringIdx+' of 18 — +250. Next ring ahead.');
@@ -347,9 +358,20 @@ function drawIslands(){
     if(d>6500)continue;
     const c=proj(s.x,s.h*0.4,s.z);if(!c&&d>s.r)continue;
     poly(islandRing(s,1.06,0.01,26),'rgba(214,190,140,0.85)');        /* sand shore */
-    poly(islandRing(s,0.98,0.05,26),'#14503f');                        /* dark lowland */
-    poly(islandRing(s,0.72,0.34,22),s.snow?'#33597a':'#1a6350','rgba(190,240,220,0.18)',1.5);       /* slopes */
-    poly(islandRing(s,0.42,0.68,18),s.snow?'#7fa8c4':'#17594a');       /* upper mountain */
+    /* faceted mountain: triangle bands between contour rings, alternating
+       light/shade by azimuth vs moonlight so slopes read as real 3D relief */
+    const bands=[[0.98,0.05,0.72,0.34],[0.72,0.34,0.42,0.68],[0.42,0.68,0.17,0.97]];
+    const pal=s.snow?[['#2e5470','#38637f'],['#6b94b2','#7ea6c0'],['#d3e4f2','#eef6ff']]
+                    :[['#134c3c','#175c47'],['#155544','#1a6350'],['#1a6350','#1f7057']];
+    bands.forEach((b,bi)=>{
+      const seg=24,lo=islandRing(s,b[0],b[1],seg),hi=islandRing(s,b[2],b[3],seg);
+      for(let i=0;i<seg;i++){
+        const j=(i+1)%seg,az=i/seg*6.283;
+        const lit=Math.cos(az-2.2)>0; /* moon from north-west */
+        poly([lo[i],lo[j],hi[j]],pal[bi][lit?1:0]);
+        poly([lo[i],hi[j],hi[i]],pal[bi][lit?0:1]);
+      }
+    });
     poly(islandRing(s,0.17,0.97,12),s.snow?'#eef6ff':'#1d6b55');       /* snowcap / crown */
     if(s.light)drawLighthouse(s);
   }
@@ -419,7 +441,7 @@ function drawDrops(){
     const top=proj(d.x,gy+190,d.z);
     if(top&&!d.hit){ctx.strokeStyle='rgba(255,170,90,0.35)';ctx.lineWidth=clamp(5*c.s,1,7);
       ctx.beginPath();ctx.moveTo(c.x,c.y);ctx.lineTo(top.x,top.y);ctx.stroke();}
-    if(c.f<2600&&c.x>250&&c.x<W-250){ctx.font='700 '+clamp(Math.round(14*c.s),11,18)+'px system-ui,sans-serif';ctx.textAlign='center';
+    if(c.f<2600&&c.x>250&&c.x<W-250&&!(Math.abs(c.x-W/2)<230&&c.y>H*0.42)){ctx.font='700 '+clamp(Math.round(14*c.s),11,18)+'px system-ui,sans-serif';ctx.textAlign='center';
       ctx.fillStyle=d.hit?'#9dffc4':'#ffc38f';
       ctx.fillText((d.hit?'DELIVERED ✓ ':'DROP: ')+d.name.toUpperCase(),c.x,c.y-clamp(26*c.s,8,40));}
   }
@@ -570,8 +592,12 @@ function drawPlane(){
   ctx.fillText('POST',0,53*S);
   /* engine cowling + spinning propeller disc ahead of the nose */
   ctx.fillStyle='#37485c';ctx.beginPath();ctx.ellipse(0,-56*S,17*S,10*S,0,0,6.283);ctx.fill();
-  ctx.strokeStyle='rgba(230,245,255,0.35)';ctx.lineWidth=3*S;
-  ctx.beginPath();ctx.ellipse(0,-62*S,64*S,13*S,0,0,6.283);ctx.stroke();
+  ctx.fillStyle='rgba(200,230,255,0.10)';
+  ctx.beginPath();ctx.ellipse(0,-62*S,66*S,14*S,0,0,6.283);ctx.fill();
+  ctx.strokeStyle='rgba(230,245,255,0.55)';ctx.lineWidth=3.4*S;
+  ctx.beginPath();ctx.ellipse(0,-62*S,66*S,14*S,0,0,6.283);ctx.stroke();
+  ctx.strokeStyle='rgba(255,215,106,0.8)';ctx.lineWidth=2.4*S;
+  ctx.beginPath();ctx.ellipse(0,-62*S,66*S,14*S,0,propA%6.283,propA%6.283+0.9);ctx.stroke();
   ctx.strokeStyle='rgba(40,30,24,0.9)';ctx.lineWidth=6*S;ctx.lineCap='round';
   for(let i=0;i<2;i++){const a=propA+i*Math.PI;
     ctx.beginPath();ctx.moveTo(0,-62*S);
@@ -702,7 +728,7 @@ function drawHUD(){
     ctx.beginPath();ctx.moveTo(0,-17*S);ctx.lineTo(11*S,10*S);ctx.lineTo(0,4*S);ctx.lineTo(-11*S,10*S);
     ctx.closePath();ctx.fill();ctx.restore();ctx.shadowBlur=0;
     ctx.font='800 '+(17*S)+'px system-ui,sans-serif';ctx.textAlign='center';ctx.fillStyle='#ffe97a';
-    ctx.fillText(Math.round(dist)+' m',ax,ay+34*S);
+    if(dist>650)ctx.fillText(Math.round(dist)+' m',ax,ay+34*S);
   }
   /* warnings + message line */
   if(mode==='fly'&&P.spd<27){

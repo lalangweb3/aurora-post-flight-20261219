@@ -372,17 +372,29 @@ function drawSky(){
     }
     ctx.closePath();
     const ag=ctx.createLinearGradient(0,H*0.05,0,H*0.42);
-    const cols=[['rgba(64,255,170,0.5)','rgba(64,255,170,0)'],
-                ['rgba(80,200,255,0.36)','rgba(80,200,255,0)'],
-                ['rgba(190,120,255,0.3)','rgba(190,120,255,0)']][band];
+    const cols=[['rgba(64,255,170,0.34)','rgba(64,255,170,0)'],
+                ['rgba(80,200,255,0.24)','rgba(80,200,255,0)'],
+                ['rgba(190,120,255,0.2)','rgba(190,120,255,0)']][band];
     ag.addColorStop(0,cols[0]);ag.addColorStop(1,cols[1]);
     ctx.fillStyle=ag;ctx.fill();
+    /* bright sharp upper edge: a curtain, not a solid hill */
+    ctx.beginPath();
+    for(let i=0;i<=40;i++){
+      const x=i/40*W;
+      const y=H*(0.045+band*0.06)+Math.sin(i*0.42+simT*0.35+band*1.7)*H*0.035+Math.sin(i*0.13-simT*0.2)*H*0.02;
+      if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+    }
+    ctx.strokeStyle=['rgba(140,255,205,0.75)','rgba(140,225,255,0.55)','rgba(215,170,255,0.45)'][band];
+    ctx.lineWidth=2.2;ctx.shadowColor='#4dffaa';ctx.shadowBlur=band?0:12;ctx.stroke();ctx.shadowBlur=0;
   }
   /* aurora curtain rays */
-  ctx.lineWidth=2;
-  for(let i=0;i<24;i++){const x=(i/24)*W+Math.sin(simT*0.4+i)*8;
-    const y0=H*0.035+Math.sin(i*0.42+simT*0.35)*H*0.03,len=H*(0.09+0.04*Math.sin(i*1.7+simT*0.6));
-ctx.strokeStyle='rgba(90,255,190,0.07)';ctx.beginPath();ctx.moveTo(x,y0);ctx.lineTo(x+Math.sin(i+simT)*10,y0+len);ctx.stroke();}
+  for(let i=0;i<56;i++){const x=(i/56)*W+Math.sin(simT*0.4+i)*6;
+    const y0=H*0.04+Math.sin(i*0.3+simT*0.35)*H*0.03;
+    const len=H*(0.10+0.09*(0.5+0.5*Math.sin(i*1.7+simT*0.6)));
+    const a=0.05+0.11*(0.5+0.5*Math.sin(i*2.3-simT*0.8));
+    ctx.lineWidth=3.5;
+    ctx.strokeStyle='rgba(90,255,190,'+a.toFixed(3)+')';
+    ctx.beginPath();ctx.moveTo(x,y0);ctx.lineTo(x+Math.sin(i+simT)*14,y0+len);ctx.stroke();}
   /* moon */
   const mx=W*0.86,my=H*0.14;
   const mg=ctx.createRadialGradient(mx,my,4,mx,my,64);
@@ -445,8 +457,13 @@ function drawSea(){
 function islandRing(s,frac,hFrac,seg){
   const pts=[];
   for(let i=0;i<seg;i++){
-    const a=i/seg*6.283,x=s.x+Math.cos(a)*s.r*frac,z=s.z+Math.sin(a)*s.r*frac;
-    pts.push(proj(x,s.h*hFrac,z));
+    const a=i/seg*6.283;
+    /* irregular coastline/ridges: deterministic per-island noise so no
+       island reads as a perfect facet disc */
+    const rn=1+(0.11*Math.sin(a*3+s.x*0.01)+0.07*Math.sin(a*5+s.z*0.013)+0.04*Math.sin(a*8+s.x*0.003))*Math.min(1,frac);
+    const hn=1+0.16*Math.sin(a*4+s.z*0.01)*hFrac;
+    const x=s.x+Math.cos(a)*s.r*frac*rn,z=s.z+Math.sin(a)*s.r*frac*rn;
+    pts.push(proj(x,s.h*hFrac*hn,z));
   }
   return pts;
 }
@@ -668,6 +685,13 @@ function drawPlane(){
   ctx.fillRect(-190*S,-9*S,128*S,5*S);ctx.fillRect(62*S,-9*S,128*S,5*S);
   ctx.fillStyle='rgba(255,240,210,0.9)';
   ctx.fillRect(-196*S,-7*S,26*S,7*S);ctx.fillRect(170*S,-7*S,26*S,7*S);
+  /* aileron hinge lines + rib stitching on both wings */
+  ctx.strokeStyle='rgba(90,20,16,0.5)';ctx.lineWidth=1.6*S;
+  for(const side of[-1,1]){
+    ctx.beginPath();ctx.moveTo(side*70*S,16*S);ctx.lineTo(side*188*S,2*S);ctx.stroke();
+    for(let i=0;i<5;i++){const rx=side*(82+i*24)*S;
+      ctx.beginPath();ctx.moveTo(rx,(8-i*2)*S);ctx.lineTo(rx,(24-i*3)*S);ctx.stroke();}
+  }
   /* struts down to the amphibian floats */
   ctx.strokeStyle='#5b6b7a';ctx.lineWidth=4.5*S;
   for(const side of[-1,1]){
@@ -684,14 +708,24 @@ function drawPlane(){
   body.addColorStop(0,'#fdf3df');body.addColorStop(0.55,'#f0dcba');body.addColorStop(1,'#c9a878');
   ctx.fillStyle=body;
   ctx.beginPath();
-  ctx.moveTo(0,-50*S);
-  ctx.bezierCurveTo(38*S,-48*S,50*S,-20*S,47*S,8*S);
-  ctx.bezierCurveTo(44*S,34*S,26*S,48*S,0,50*S);
-  ctx.bezierCurveTo(-26*S,48*S,-44*S,34*S,-47*S,8*S);
-  ctx.bezierCurveTo(-50*S,-20*S,-38*S,-48*S,0,-50*S);
+  ctx.moveTo(0,-54*S);
+  ctx.bezierCurveTo(30*S,-52*S,40*S,-22*S,38*S,6*S);
+  ctx.bezierCurveTo(36*S,32*S,20*S,50*S,0,54*S);
+  ctx.bezierCurveTo(-20*S,50*S,-36*S,32*S,-38*S,6*S);
+  ctx.bezierCurveTo(-40*S,-22*S,-30*S,-52*S,0,-54*S);
   ctx.closePath();ctx.fill();
   ctx.strokeStyle='rgba(120,84,44,0.6)';ctx.lineWidth=2.2*S;ctx.stroke();
-  ctx.fillStyle='#c8433c';ctx.fillRect(-47*S,18*S,94*S,9*S);
+  /* side shading + panel lines + rivets: a built airframe, not an egg */
+  ctx.fillStyle='rgba(90,60,30,0.18)';
+  ctx.beginPath();ctx.ellipse(24*S,4*S,13*S,42*S,0.12,0,6.283);ctx.fill();
+  ctx.strokeStyle='rgba(120,84,44,0.45)';ctx.lineWidth=1.4*S;
+  for(const py of[-14,2,32]){ctx.beginPath();ctx.moveTo(-36*S,py*S);
+    ctx.quadraticCurveTo(0,(py+7)*S,36*S,py*S);ctx.stroke();}
+  ctx.fillStyle='rgba(90,60,30,0.55)';
+  for(let i=0;i<9;i++){ctx.beginPath();ctx.arc((-32+i*8)*S,2.5*S,1.3*S,0,6.283);ctx.fill();}
+  ctx.fillStyle='#c8433c';ctx.fillRect(-38*S,18*S,76*S,9*S);
+  ctx.fillStyle='rgba(255,240,210,0.92)';ctx.font='800 '+(9*S)+'px system-ui,sans-serif';ctx.textAlign='center';
+  ctx.fillText('AURORA POST',0,25.5*S);
   /* tail fin + stabiliser peeking behind */
   ctx.fillStyle='#c8433c';
   ctx.beginPath();ctx.moveTo(-7*S,44*S);ctx.lineTo(0,78*S);ctx.lineTo(7*S,44*S);ctx.closePath();ctx.fill();

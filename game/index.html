@@ -53,7 +53,7 @@ const RINGS=[];
     [1350,3050,220],[600,3300,200],[-250,2950,260],[-900,2400,290],
     [-1450,1550,220],[-1600,800,200],[-1450,-100,260],[-700,-1050,300],
     [400,-1700,230],[1900,-1300,300]];
-  for(let i=0;i<route.length;i++)RINGS.push({x:route[i][0],z:route[i][1],y:route[i][2],r:34,done:false});
+  for(let i=0;i<route.length;i++)RINGS.push({x:route[i][0],z:route[i][1],y:route[i][2],r:42,done:false});
 })();
 /* 6 storm cells: turbulence, drag and lightning inside the radius */
 const STORMS=[
@@ -84,12 +84,15 @@ function terrainH(x,z){
 const stars=[];for(let i=0;i<340;i++)stars.push({x:rng(),y:rng()*0.62,s:rng()*1.8+0.4,tw:rng()*6.28});
 const clouds=[];for(let i=0;i<20;i++)clouds.push({x:rng(),y:0.05+rng()*0.27,w:70+rng()*150,sp:2+rng()*7,a:0.03+rng()*0.05});
 const houses=[];for(const s of ISLANDS){for(let i=0;i<14;i++){const a=rng()*6.283,d=s.r*(0.3+rng()*0.45);
-  houses.push({x:s.x+Math.cos(a)*d,z:s.z+Math.sin(a)*d,w:16+rng()*14,h:10+rng()*9});}}
+  const hx=s.x+Math.cos(a)*d,hz=s.z+Math.sin(a)*d;houses.push({x:hx,z:hz,y:0,w:16+rng()*14,h:10+rng()*9});}}
 const pines=[];for(const s of ISLANDS){if(!s.pine)continue;for(let i=0;i<46;i++){const a=rng()*6.283,d=rng()*s.r*0.72;
-  pines.push({x:s.x+Math.cos(a)*d,z:s.z+Math.sin(a)*d,h:14+rng()*16});}}
+  const px2=s.x+Math.cos(a)*d,pz2=s.z+Math.sin(a)*d;pines.push({x:px2,z:pz2,y:0,h:14+rng()*16});}}
 const townLights=[];for(const s of ISLANDS){for(let i=0;i<26;i++){const a=rng()*6.283,d=s.r*(0.25+rng()*0.55);
-  townLights.push({x:s.x+Math.cos(a)*d,z:s.z+Math.sin(a)*d});}}
+  const lx=s.x+Math.cos(a)*d,lz=s.z+Math.sin(a)*d;townLights.push({x:lx,z:lz,y:0});}}
 
+for(const t of pines)t.y=terrainH(t.x,t.z);
+for(const t of townLights)t.y=terrainH(t.x,t.z);
+for(const t of houses)t.y=terrainH(t.x,t.z);
 /* ---------------- state ---------------- */
 const DAWN=360; /* seconds until dawn: the deadline */
 let mode='title'; /* title | fly | pause | over */
@@ -117,7 +120,7 @@ addEventListener('keydown',e=>{
   else if(e.code==='KeyP'&&mode==='fly')mode='pause';
   else if(e.code==='KeyP'&&mode==='pause')mode='fly';
   else if(e.code==='Space'&&mode==='fly')dropCargo();
-  else if(e.code==='KeyG'){guide=!guide;say(guide?'Guide assist ON — gentle steering to the gold ring':'Guide assist OFF — manual flight');}
+  else if(e.code==='KeyG'){guide=!guide;say(guide?'Guide assist ON — steering help, ring points halved':'Guide assist OFF — manual flight, full points');}
   else if(e.code==='KeyC')camMode=camMode==='chase'?'cockpit':'chase';
   else if(e.code==='KeyV'){soundOn=!soundOn;if(master)master.gain.value=soundOn?0.5:0;}
 });
@@ -201,15 +204,21 @@ function step(dt){
   if(mouseSteer&&Math.abs(mouseSteer.x)+Math.abs(mouseSteer.y)>0.18){
     rollIn+=clamp(mouseSteer.x*1.4,-1,1);pitchIn+=clamp(-mouseSteer.y*1.2,-1,1);}
   if(guide&&ringIdx<RINGS.length&&!rollIn&&!pitchIn){
-    /* guide assist: bank gently toward the gold ring, hold its altitude */
-    const r=RINGS[ringIdx];
-    const bearing=(Math.atan2(r.x-P.x,r.z-P.z)/D2R+360)%360;
-    rollIn+=clamp(angDiff(bearing,P.hdg)/38,-0.85,0.85);
-    pitchIn+=clamp((r.y-P.y)/90,-0.7,0.7);
+    /* guide assist: fly the approach line through the ring (aim beyond it),
+       and if the ring slips behind, swing back to a re-approach gate first */
+    const r=RINGS[ringIdx],pr=ringIdx>0?RINGS[ringIdx-1]:{x:-650,y:235,z:-420};
+    let nx=r.x-pr.x,nz=r.z-pr.z;const nl=Math.hypot(nx,nz)||1;nx/=nl;nz/=nl;
+    const along=(P.x-r.x)*nx+(P.z-r.z)*nz;
+    let tx=r.x+nx*260,tz=r.z+nz*260;
+    if(along>60){tx=r.x-nx*520;tz=r.z-nz*520;}
+    const bearing=(Math.atan2(tx-P.x,tz-P.z)/D2R+360)%360;
+    rollIn+=clamp(angDiff(bearing,P.hdg)/30,-1,1);
+    pitchIn+=clamp((r.y-P.y)/70,-0.85,0.85);
   }
   if(comboT>0){comboT-=dt;if(comboT<=0)combo=0;}
   for(const p of popups){p.t+=dt;p.y-=34*dt;}
   popups=popups.filter(p=>p.t<1.6);
+  if(guide&&ringIdx<RINGS.length&&!keys.KeyW&&!keys.KeyS)P.thr=clamp(P.thr+clamp((66-P.spd)/40,-1,1)*dt*0.5,0.25,1);
   if(keys.KeyW||keys.ShiftLeft||keys.ShiftRight)P.thr=clamp(P.thr+dt*0.55,0,1);
   if(keys.KeyS||keys.ControlLeft||keys.ControlRight)P.thr=clamp(P.thr-dt*0.55,0,1);
   P.pitch=clamp(P.pitch+pitchIn*34*dt,-26,26);
@@ -232,7 +241,7 @@ function step(dt){
   const a=P.hdg*D2R,px0=P.x,py0=P.y,pz0=P.z;
   P.x+=Math.sin(a)*P.spd*dt;P.z+=Math.cos(a)*P.spd*dt;P.y+=P.vs*dt;
   P.y=Math.min(P.y,720);
-  fuel=Math.max(0,fuel-dt*(0.16+P.thr*0.34));
+  fuel=Math.max(0,fuel-dt*(0.06+P.thr*0.15));
   if(fuel<=0){P.thr=0;if(P.spd<20&&P.y<60){finish(false,'Out of fuel over dark water — the post goes by boat tonight.');return;}}
   if(engOsc){engOsc.frequency.value=52+P.thr*74+(storm?6:0);engGain.gain.value=0.028+P.thr*0.05;}
   if(windGain){windGain.gain.value=clamp((P.spd-24)/900,0,0.075)+(storm?0.05:0);
@@ -260,10 +269,10 @@ function step(dt){
     if(threaded){
       r.done=true;ringIdx++;
       combo=comboT>0?Math.min(5,combo+1):1;comboT=26;
-      const perfect=radial<12,pts=250*combo+(perfect?200:0);
+      const perfect=radial<12;let pts=250*combo+(perfect?200:0);if(guide)pts=Math.round(pts/2);
       score+=pts;chime(740,0.3);setTimeout(()=>chime(990,0.35),110);
       if(perfect)setTimeout(()=>chime(1320,0.45),220);
-      popup((perfect?'PERFECT CENTRE ':'')+'+'+pts+(combo>1?'  COMBO x'+combo:''),W/2,H*0.33,perfect?'#8dffb0':'#ffe97a');
+      popup((perfect?'PERFECT CENTRE ':'')+'+'+pts+(combo>1?'  COMBO x'+combo:''),W/2,H*0.40,perfect?'#8dffb0':'#ffe97a');
       say(ringIdx>=RINGS.length?'All 18 rings threaded! Land on any of the 3 lit runways.':
           'Ring '+ringIdx+' of 18 — +'+pts+(perfect?' (dead centre!)':'')+'. Next ring ahead.');
     }
@@ -439,16 +448,16 @@ function islandRing(s,frac,hFrac,seg){
 function drawIslands(){
   const sorted=ISLANDS.map(s=>({s,d:Math.hypot(s.x-cam.x,s.z-cam.z)})).sort((a,b)=>b.d-a.d);
   for(const {s,d} of sorted){
-    if(d>6500)continue;
+    if(d>4600)continue;
     const c=proj(s.x,s.h*0.4,s.z);if(!c&&d>s.r)continue;
-    poly(islandRing(s,1.06,0.01,26),'rgba(214,190,140,0.85)');        /* sand shore */
+    poly(islandRing(s,1.06,0.01,18),'rgba(214,190,140,0.85)');        /* sand shore */
     /* faceted mountain: triangle bands between contour rings, alternating
        light/shade by azimuth vs moonlight so slopes read as real 3D relief */
     const bands=[[0.98,0.05,0.72,0.34],[0.72,0.34,0.42,0.68],[0.42,0.68,0.17,0.97]];
     const pal=s.snow?[['#2e5470','#38637f'],['#6b94b2','#7ea6c0'],['#d3e4f2','#eef6ff']]
                     :[['#134c3c','#175c47'],['#155544','#1a6350'],['#1a6350','#1f7057']];
     bands.forEach((b,bi)=>{
-      const seg=24,lo=islandRing(s,b[0],b[1],seg),hi=islandRing(s,b[2],b[3],seg);
+      const seg=14,lo=islandRing(s,b[0],b[1],seg),hi=islandRing(s,b[2],b[3],seg);
       for(let i=0;i<seg;i++){
         const j=(i+1)%seg,az=i/seg*6.283;
         const lit=Math.cos(az-2.2)>0; /* moon from north-west */
@@ -462,18 +471,18 @@ function drawIslands(){
   /* pine silhouettes and village lights near the camera */
   ctx.fillStyle='#06231f';
   for(const t of pines){
-    const p=proj(t.x,terrainH(t.x,t.z),t.z);if(!p||p.f>2400)continue;
+    const p=proj(t.x,t.y,t.z);if(!p||p.f>2400)continue;
     const hgt=t.h*p.s;if(hgt<3)continue;
     ctx.beginPath();ctx.moveTo(p.x,p.y-hgt);ctx.lineTo(p.x-hgt*0.22,p.y);ctx.lineTo(p.x+hgt*0.22,p.y);ctx.closePath();ctx.fill();
   }
   for(const t of townLights){
-    const p=proj(t.x,terrainH(t.x,t.z)+6,t.z);if(!p||p.f>3200)continue;
+    const p=proj(t.x,t.y+6,t.z);if(!p||p.f>3200)continue;
     const r=clamp(2.6*p.s,1,4);
     ctx.fillStyle='rgba(255,196,96,0.9)';ctx.beginPath();ctx.arc(p.x,p.y,r,0,6.283);ctx.fill();
   }
   /* village houses with lit windows and snow-dusted roofs, near camera */
   for(const hs of houses){
-    const gy=terrainH(hs.x,hs.z);if(gy<4)continue;
+    const gy=hs.y;if(gy<4)continue;
     const p=proj(hs.x,gy,hs.z);if(!p||p.f>1900)continue;
     const w=hs.w*p.s,h=hs.h*p.s;if(w<3)continue;
     ctx.fillStyle='#2a2118';ctx.fillRect(p.x-w/2,p.y-h,w,h);
@@ -546,7 +555,7 @@ function drawStorms(){
   for(const s of STORMS){
     const c=proj(s.x,360,s.z);if(!c||c.f>5200)continue;
     const R=clamp(s.r*c.s,10,460);
-    for(let i=0;i<9;i++){
+    for(let i=0;i<6;i++){
       const ox=Math.sin(i*2.39+s.x)*R*0.55,oy=Math.cos(i*1.71)*R*0.10;
       const g=ctx.createRadialGradient(c.x+ox,c.y+oy,2,c.x+ox,c.y+oy,R*0.42);
       g.addColorStop(0,'rgba(26,32,52,0.88)');g.addColorStop(1,'rgba(26,32,52,0)');
@@ -555,7 +564,7 @@ function drawStorms(){
     /* rain sheet under the cell */
     ctx.strokeStyle='rgba(150,200,240,0.28)';ctx.lineWidth=1.3;
     ctx.beginPath();
-    for(let i=0;i<26;i++){
+    for(let i=0;i<16;i++){
       const rx=c.x-R*0.7+((i*67+Math.floor(simT*90))%Math.max(20,R*1.4));
       const ry=c.y+R*0.08+((i*41+Math.floor(simT*260))%Math.max(16,R*0.5));
       ctx.moveTo(rx,ry);ctx.lineTo(rx-4,ry+13);
@@ -580,7 +589,7 @@ function drawRings(){
     const pulse=isNext?1+Math.sin(simT*4.5)*0.07:1;
     ctx.lineWidth=clamp((isNext?7:4)*c.s,1.6,11);
     ctx.strokeStyle=r.done?'rgba(110,255,170,0.55)':isNext?'#ffd23e':'rgba(70,220,230,0.75)';
-    ctx.shadowColor=isNext?'#ffb700':'rgba(70,220,230,0.8)';ctx.shadowBlur=isNext?22:10;
+    ctx.shadowColor='#ffb700';ctx.shadowBlur=isNext?18:0;
     ctx.beginPath();ctx.ellipse(c.x,c.y,rad*pulse,rad*0.92*pulse,0,0,6.283);ctx.stroke();
     ctx.shadowBlur=0;
     ctx.strokeStyle=isNext?'rgba(255,244,190,0.95)':'rgba(220,255,255,0.5)';
@@ -630,8 +639,9 @@ function drawPuffs(){
     ctx.beginPath();ctx.arc(p.x,p.y,r,0,6.283);ctx.fill();
   }
 }
+function uiS(){return Math.min(H/480,W/1150);}
 function drawPlane(){
-  const cx=W/2, cy=H*0.70, S=H/480;
+  const cx=W/2, cy=H*0.72, S=uiS()*0.88;
   ctx.save();ctx.translate(cx,cy);ctx.rotate(P.roll*D2R*0.55);
   ctx.translate(0,Math.sin(simT*2.1)*3*S);
   if(camMode==='cockpit'){drawCockpit(S);ctx.restore();return;}
@@ -748,7 +758,7 @@ function hudBox(x,y,w,h){ctx.fillStyle='rgba(3,14,28,0.72)';
   ctx.strokeStyle='rgba(110,210,250,0.65)';ctx.lineWidth=2;
   ctx.beginPath();ctx.roundRect(x,y,w,h,10);ctx.fill();ctx.stroke();}
 function drawHUD(){
-  const S=H/480;
+  const S=uiS();
   /* primary instruments: altitude, speed, heading — big and readable */
   hudBox(16,14,300*S,86*S);
   ctx.textAlign='left';
@@ -770,7 +780,7 @@ function drawHUD(){
   ctx.font='800 '+(17*S)+'px system-ui,sans-serif';ctx.textAlign='center';
   for(let d=-60;d<=60;d+=15){
     const hdg=((Math.round(P.hdg)+d)%360+360)%360;
-    const x=W/2+d/60*(cw/2-14*S);
+    const x=W/2+d/60*(cw/2-14*S);if(x<cx0+16*S||x>cx0+cw-16*S)continue;
     const card={0:'N',90:'E',180:'S',270:'W'}[hdg];
     ctx.fillStyle=card?'#ffd76a':'rgba(200,235,255,0.75)';
     ctx.fillText(card||String(hdg),x,14+27*S);
@@ -881,7 +891,7 @@ function panel(w,h,dy){const x=W/2-w/2,y=H/2-h/2+(dy||0);
   ctx.fillStyle='rgba(3,14,30,0.78)';ctx.strokeStyle='rgba(110,210,250,0.8)';ctx.lineWidth=2.5;
   ctx.beginPath();ctx.roundRect(x,y,w,h,16);ctx.fill();ctx.stroke();return[x,y];}
 function drawOverlays(){
-  const S=H/480;
+  const S=uiS();
   if(mode==='title'){
     const [x,y]=panel(620*S,330*S,-64*S);
     ctx.textAlign='center';
@@ -903,6 +913,8 @@ function drawOverlays(){
     ctx.font='900 '+(24*S)+'px system-ui,sans-serif';
     ctx.fillStyle=Math.floor(simT*1.6)%2?'#8dffb0':'#ffffff';
     ctx.fillText('▶  PRESS ENTER TO FLY',W/2,y+(bestScore>0?302:286)*S);
+    if(W<H){ctx.font='800 '+(20*S)+'px system-ui,sans-serif';ctx.fillStyle='#ffd76a';
+      ctx.fillText('↻ Rotate your phone sideways for the full sky',W/2,H-30*S);}
   }else if(mode==='pause'){
     panel(420*S,150*S);ctx.textAlign='center';
     ctx.font='900 '+(40*S)+'px system-ui,sans-serif';ctx.fillStyle='#ffffff';
@@ -941,22 +953,59 @@ function render(){
   drawPlane();
   ctx.restore();
   /* cinematic vignette */
-  const vg=ctx.createRadialGradient(W/2,H/2,H*0.42,W/2,H/2,H*0.95);
-  vg.addColorStop(0,'rgba(0,0,0,0)');vg.addColorStop(1,'rgba(1,6,16,0.42)');
-  ctx.fillStyle=vg;ctx.fillRect(0,0,W,H);
+  if(!render._vg||render._vw!==W||render._vh!==H){render._vw=W;render._vh=H;
+  render._vg=ctx.createRadialGradient(W/2,H/2,H*0.42,W/2,H/2,H*0.95);
+  render._vg.addColorStop(0,'rgba(0,0,0,0)');render._vg.addColorStop(1,'rgba(1,6,16,0.42)');}
+  ctx.fillStyle=render._vg;ctx.fillRect(0,0,W,H);
   if(flash>0.3){ctx.fillStyle='rgba(230,240,255,'+((flash-0.3)*0.35).toFixed(2)+')';ctx.fillRect(0,0,W,H);}
   if(mode!=='title')drawHUD();
   drawOverlays();
 }
+
+/* deterministic self-test: ?test=1 runs the real simulation headlessly and
+   writes JSON results into the DOM (used by QA, never shown in normal play) */
+if(new URLSearchParams(location.search).get('test')){
+  const out={};
+  /* 1. guide-assist autopilot must be able to thread all 18 rings before dawn */
+  reset();mode='fly';guide=true;
+  let steps=0;
+  while(mode==='fly'&&ringIdx<RINGS.length&&steps<360*30){step(1/30);steps++;}
+  out.autopilot={rings:ringIdx,seconds:+(steps/30).toFixed(1),mode:mode,
+    fuel:+fuel.toFixed(1),score:score,end:endReason||'rings complete'};
+  /* 2. cargo drop scores on a target */
+  reset();mode='fly';guide=false;
+  P={x:DROPS[0].x,z:DROPS[0].z-260,y:terrainH(DROPS[0].x,DROPS[0].z)+150,hdg:0,pitch:0,roll:0,spd:40,thr:0.5,vs:0};
+  dropCargo();
+  for(let i=0;i<30*12&&parcels.some(c=>!c.landed);i++)step(1/30);
+  out.drop={hit:DROPS[0].hit,score:DROPS[0].score,cargoLeft:cargoLeft};
+  /* 3. stall warning state at low speed */
+  reset();mode='fly';P.spd=20;P.thr=0;step(1/30);
+  out.stall={spd:+P.spd.toFixed(1),vs:+P.vs.toFixed(1)};
+  /* 4. final landing after all rings wins */
+  reset();mode='fly';ringIdx=18;for(const r of RINGS)r.done=true;
+  const rw=RUNWAYS[0];
+  P={x:rw.x,z:rw.z,y:terrainH(rw.x,rw.z)+3,hdg:rw.hdg,pitch:-4,roll:0,spd:30,thr:0.2,vs:-2};
+  step(1/30);
+  out.win={mode:mode,won:won,score:score};
+  /* 5. dawn timeout loses */
+  reset();mode='fly';timer=0.01;step(1/30);
+  out.timeout={mode:mode,won:won};
+  reset();mode='fly';const t0=performance.now();for(let i=0;i<240;i++){step(1/60);render();}
+  out.perf={msPerFrame:+((performance.now()-t0)/240).toFixed(2),canvas:W+'x'+H};
+  out.pass=out.autopilot.rings===18&&out.drop.hit&&out.win.won&&out.timeout.mode==='over'&&!out.timeout.won;
+  document.title='AURORA-TEST '+(out.pass?'PASS':'FAIL');
+  const pre=document.createElement('pre');pre.id='test-results';
+  pre.textContent=JSON.stringify(out);document.body.appendChild(pre);
+}
 /* deterministic screenshot states: ?shot=1..4, real game state, fixed seed */
-const shot=new URLSearchParams(location.search).get('shot');
+const shot=new URLSearchParams(location.search).get('test')?null:new URLSearchParams(location.search).get('shot');
 if(shot){
   fit();
   if(shot==='1'){mode='title';simT=2.4;P.hdg=33;P.roll=-6;}
   else if(shot==='2'){ /* mid-flight: ring ahead, storm cell beside */
-    mode='fly';simT=9.2;ringIdx=1;RINGS[0].done=true;score=250;cargoLeft=4;timer=DAWN-74;fuel=86;
+    mode='fly';simT=9.2;ringIdx=1;RINGS[0].done=true;score=450;cargoLeft=4;timer=DAWN-74;fuel=86;
     P={x:1140,z:640,y:315,hdg:54,pitch:3,roll:-14,spd:63,thr:0.78,vs:3};
-    combo=3;comboT=18;guide=true;popup('PERFECT CENTRE +950  COMBO x3',640,158,'#8dffb0');
+    combo=1;comboT=18;guide=true;popup('PERFECT CENTRE +450',640,192,'#8dffb0');
     say('Ring 1 of 18 — dead centre! Storm cell on the starboard bow!');
   }else if(shot==='3'){ /* runway approach with a parcel under canopy */
     mode='fly';simT=15.6;ringIdx=17;for(let i=0;i<17;i++)RINGS[i].done=true;
@@ -974,7 +1023,7 @@ if(shot){
   }
   /* keep painting the frozen state so headless captures present a frame */
   (function shotFrame(){render();requestAnimationFrame(shotFrame);})();
-}else{
+}else if(!new URLSearchParams(location.search).get('test')){
   fit();
   let last=performance.now();
   function frame(now){

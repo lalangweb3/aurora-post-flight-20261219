@@ -111,7 +111,7 @@ function reset(){
 }
 reset();
 let camMode='chase', soundOn=true, simT=0, propA=0;
-const keys={};let mouseSteer=null;
+const keys={};let mouseSteer=null,mouseSteerT=0;
 addEventListener('keydown',e=>{
   if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code))e.preventDefault();
   keys[e.code]=true;ensureAudio();
@@ -126,7 +126,7 @@ addEventListener('keydown',e=>{
 });
 addEventListener('keyup',e=>{keys[e.code]=false;});
 cv.addEventListener('mousemove',e=>{const r=cv.getBoundingClientRect();
-  mouseSteer={x:(e.clientX-r.left)/r.width*2-1,y:(e.clientY-r.top)/r.height*2-1};});
+  mouseSteer={x:(e.clientX-r.left)/r.width*2-1,y:(e.clientY-r.top)/r.height*2-1};mouseSteerT=performance.now();});
 cv.addEventListener('mouseleave',()=>{mouseSteer=null;});
 cv.addEventListener('click',()=>{ensureAudio();if(mode==='title'||mode==='over'){reset();mode='fly';}});
 /* touch: drag to steer, two-finger tap drops cargo, tap starts */
@@ -139,7 +139,7 @@ cv.addEventListener('touchstart',e=>{e.preventDefault();ensureAudio();
   lastTap=now;
 },{passive:false});
 cv.addEventListener('touchmove',e=>{e.preventDefault();const t=e.touches[0],r=cv.getBoundingClientRect();
-  mouseSteer={x:(t.clientX-r.left)/r.width*2-1,y:(t.clientY-r.top)/r.height*2-1};
+  mouseSteer={x:(t.clientX-r.left)/r.width*2-1,y:(t.clientY-r.top)/r.height*2-1};mouseSteerT=performance.now()+60000;
 },{passive:false});
 cv.addEventListener('touchend',e=>{e.preventDefault();if(!e.touches.length)mouseSteer=null;},{passive:false});
 addEventListener('blur',()=>{if(mode==='fly')mode='pause';});
@@ -201,7 +201,7 @@ function step(dt){
   let pitchIn=0,rollIn=0;
   if(keys.ArrowUp)pitchIn+=1; if(keys.ArrowDown)pitchIn-=1;
   if(keys.ArrowLeft||keys.KeyA)rollIn-=1; if(keys.ArrowRight||keys.KeyD)rollIn+=1;
-  if(mouseSteer&&Math.abs(mouseSteer.x)+Math.abs(mouseSteer.y)>0.18){
+  if(mouseSteer&&performance.now()-mouseSteerT<2500&&Math.abs(mouseSteer.x)+Math.abs(mouseSteer.y)>0.18){
     rollIn+=clamp(mouseSteer.x*1.4,-1,1);pitchIn+=clamp(-mouseSteer.y*1.2,-1,1);}
   if(guide&&ringIdx<RINGS.length&&!rollIn&&!pitchIn){
     /* guide assist: fly the approach line through the ring (aim beyond it),
@@ -221,7 +221,7 @@ function step(dt){
   if(guide&&ringIdx<RINGS.length&&!keys.KeyW&&!keys.KeyS)P.thr=clamp(P.thr+clamp((66-P.spd)/40,-1,1)*dt*0.5,0.25,1);
   if(keys.KeyW||keys.ShiftLeft||keys.ShiftRight)P.thr=clamp(P.thr+dt*0.55,0,1);
   if(keys.KeyS||keys.ControlLeft||keys.ControlRight)P.thr=clamp(P.thr-dt*0.55,0,1);
-  P.pitch=clamp(P.pitch+pitchIn*34*dt,-26,26);
+  P.pitch=clamp(P.pitch+pitchIn*34*dt*(pitchIn>0&&P.y>520?Math.max(0.08,1-(P.y-520)/180):1),-26,26);
   if(!pitchIn)P.pitch=lerp(P.pitch,1.5,dt*0.7);
   P.roll=clamp(P.roll+rollIn*95*dt,-62,62);
   if(!rollIn)P.roll=lerp(P.roll,0,dt*1.6);
@@ -272,7 +272,7 @@ function step(dt){
       const perfect=radial<12;let pts=250*combo+(perfect?200:0);if(guide)pts=Math.round(pts/2);
       score+=pts;chime(740,0.3);setTimeout(()=>chime(990,0.35),110);
       if(perfect)setTimeout(()=>chime(1320,0.45),220);
-      popup((perfect?'PERFECT CENTRE ':'')+'+'+pts+(combo>1?'  COMBO x'+combo:''),W/2,H*0.40,perfect?'#8dffb0':'#ffe97a');
+      popup((perfect?'PERFECT CENTRE ':'')+'+'+pts+(combo>1?'  COMBO x'+combo:''),W/2,H*0.30,perfect?'#8dffb0':'#ffe97a');
       say(ringIdx>=RINGS.length?'All 18 rings threaded! Land on any of the 3 lit runways.':
           'Ring '+ringIdx+' of 18 — +'+pts+(perfect?' (dead centre!)':'')+'. Next ring ahead.');
     }
@@ -372,12 +372,17 @@ function drawSky(){
     }
     ctx.closePath();
     const ag=ctx.createLinearGradient(0,H*0.05,0,H*0.42);
-    const cols=[['rgba(64,255,170,0.20)','rgba(64,255,170,0)'],
-                ['rgba(80,200,255,0.15)','rgba(80,200,255,0)'],
-                ['rgba(190,120,255,0.12)','rgba(190,120,255,0)']][band];
+    const cols=[['rgba(64,255,170,0.34)','rgba(64,255,170,0)'],
+                ['rgba(80,200,255,0.24)','rgba(80,200,255,0)'],
+                ['rgba(190,120,255,0.20)','rgba(190,120,255,0)']][band];
     ag.addColorStop(0,cols[0]);ag.addColorStop(1,cols[1]);
     ctx.fillStyle=ag;ctx.fill();
   }
+  /* aurora curtain rays */
+  ctx.lineWidth=2;
+  for(let i=0;i<24;i++){const x=(i/24)*W+Math.sin(simT*0.4+i)*8;
+    const y0=H*0.07+Math.sin(i*0.42+simT*0.35)*H*0.03,len=H*(0.16+0.08*Math.sin(i*1.7+simT*0.6));
+ctx.strokeStyle='rgba(90,255,190,0.13)';ctx.beginPath();ctx.moveTo(x,y0);ctx.lineTo(x+Math.sin(i+simT)*10,y0+len);ctx.stroke();}
   /* moon */
   const mx=W*0.86,my=H*0.14;
   const mg=ctx.createRadialGradient(mx,my,4,mx,my,64);
@@ -427,10 +432,10 @@ function drawSea(){
     const x=W*0.42+Math.sin(simT*0.9+i*1.9)*(10+t*70);
     ctx.fillStyle=i%3?'rgba(64,255,170,'+(0.10*(1-t)+0.02).toFixed(3)+')'
                      :'rgba(190,120,255,'+(0.08*(1-t)+0.015).toFixed(3)+')';
-    ctx.fillRect(x-wdt/2,y,wdt,2.2);
+    ctx.fillRect(x-wdt/2,y,wdt*0.45,1.6);ctx.fillRect(x+wdt*0.08,y,wdt*0.3,1.6);
   }
   /* moon glitter path */
-  ctx.fillStyle='rgba(200,235,255,0.20)';
+  ctx.fillStyle='rgba(200,235,255,0.13)';
   for(let i=0;i<46;i++){
     const t=i/46, y=hy+8+t*(H-hy-14), wdt=6+t*90;
     const x=W*0.86+Math.sin(simT*1.7+i*2.4)*(4+t*26);
@@ -611,7 +616,7 @@ function drawRings(){
       ctx.font='800 '+clamp(Math.round(19*c.s),14,30)+'px system-ui,sans-serif';ctx.textAlign='center';
       ctx.fillStyle='#ffe97a';ctx.strokeStyle='rgba(4,16,31,0.8)';ctx.lineWidth=4;
       const label='RING '+(i+1)+' / 18';
-      const hw=ctx.measureText(label).width/2+8,lx=clamp(c.x,hw,W-hw),ly=clamp(c.y-rad-14,36,H-26);
+      const hw=ctx.measureText(label).width/2+8,lx=clamp(c.x,hw,W-hw),ly=clamp(c.y-rad-14,124,H-26);
       ctx.strokeText(label,lx,ly);ctx.fillText(label,lx,ly);
     }
   }
@@ -806,11 +811,11 @@ function drawHUD(){
   ctx.fillStyle=fuel<25?'#ff5a4e':'#57d98a';
   ctx.fillRect(W-244*S,134*S+9*S,212*S*fuel/100,16*S);
   /* throttle gauge, left edge */
-  hudBox(16,112*S,52*S,150*S);
+  const thrY=W<H?118*S+14:112*S;hudBox(16,thrY,52*S,150*S);
   ctx.fillStyle='#7fd4f7';ctx.font='800 '+(13*S)+'px system-ui,sans-serif';ctx.textAlign='center';
-  ctx.fillText('THR',16+26*S,112*S+22*S);
-  ctx.fillStyle='rgba(255,255,255,0.18)';ctx.fillRect(16+14*S,112*S+32*S,24*S,104*S);
-  ctx.fillStyle='#ffb84e';ctx.fillRect(16+14*S,112*S+32*S+104*S*(1-P.thr),24*S,104*S*P.thr);
+  ctx.fillText('THR',16+26*S,thrY+22*S);
+  ctx.fillStyle='rgba(255,255,255,0.18)';ctx.fillRect(16+14*S,thrY+32*S,24*S,104*S);
+  ctx.fillStyle='#ffb84e';ctx.fillRect(16+14*S,thrY+32*S+104*S*(1-P.thr),24*S,104*S*P.thr);
   /* minimap: 12 islands, rings, storms, runways, plane */
   if(W>=H){const mw=210*S,mh=158*S,mx=16,my=H-mh-14;
   hudBox(mx,my,mw,mh);
@@ -1008,7 +1013,7 @@ if(shot){
   else if(shot==='2'){ /* mid-flight: ring ahead, storm cell beside */
     mode='fly';simT=9.2;ringIdx=1;RINGS[0].done=true;score=450;cargoLeft=4;timer=DAWN-74;fuel=86;
     P={x:1140,z:640,y:315,hdg:54,pitch:3,roll:-14,spd:63,thr:0.78,vs:3};
-    combo=1;comboT=18;guide=true;popup('PERFECT CENTRE +450',640,192,'#8dffb0');
+    combo=1;comboT=18;guide=true;popup('PERFECT CENTRE +450',640,144,'#8dffb0');
     say('Ring 1 of 18 — dead centre! Storm cell on the starboard bow!');
   }else if(shot==='3'){ /* runway approach with a parcel under canopy */
     mode='fly';simT=15.6;ringIdx=17;for(let i=0;i<17;i++)RINGS[i].done=true;

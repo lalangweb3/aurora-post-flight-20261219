@@ -95,6 +95,53 @@ for(const t of townLights)t.y=terrainH(t.x,t.z);
 for(const t of houses)t.y=terrainH(t.x,t.z);
 const mistPatches=[];{const mr=mulberry(777);for(let i=0;i<14;i++)
   mistPatches.push({x:-2200+mr()*6400,z:-2200+mr()*6400,r:380+mr()*520,a:0.05+mr()*0.05});}
+/* island geometry is static: precompute every contour ring once (world xyz)
+   and every facet colour once (continuous moonlit->shadow interpolation by
+   azimuth, not a binary lit/unlit flip). Per frame we only project points.
+   Near islands get a finer LOD (22 segments, 6 rings = smoother relief);
+   far islands keep 14 segments / 4 rings. */
+function ringGeo(s,frac,hFrac,seg){
+  const pts=[];
+  for(let i=0;i<seg;i++){
+    const a=i/seg*6.283;
+    const rn=1+(0.11*Math.sin(a*3+s.x*0.01)+0.07*Math.sin(a*5+s.z*0.013)+0.04*Math.sin(a*8+s.x*0.003))*Math.min(1,frac);
+    const hn=1+0.16*Math.sin(a*4+s.z*0.01)*hFrac;
+    pts.push([s.x+Math.cos(a)*s.r*frac*rn,s.h*hFrac*hn,s.z+Math.sin(a)*s.r*frac*rn]);
+  }
+  return pts;
+}
+const hexRgb=h=>[parseInt(h.slice(1,3),16),parseInt(h.slice(3,5),16),parseInt(h.slice(5,7),16)];
+function facetCols(s,seg,bands){
+  const pal=s.snow?[['#102e38','#2a5f57'],['#2c5468','#6f9db2'],['#5d87a4','#b9d9ec'],['#9fc6e2','#ffffff'],['#cfe6f6','#ffffff']]
+                  :[['#072a20','#17573e'],['#0a3a2c','#1d6e50'],['#0e4a38','#257d5a'],['#125c46','#2c9168'],['#17704f','#35a173']];
+  const out=[];
+  for(let bi=0;bi<bands;bi++){
+    const dark=hexRgb(pal[bi][0]),lit=hexRgb(pal[bi][1]),row=[];
+    for(let i=0;i<seg;i++){
+      const pair=[];
+      for(const off of[0,0.5]){
+        const az=(i+off)/seg*6.283;
+        let t=0.5+0.5*Math.cos(az-2.2);t=Math.round(Math.pow(t,1.35)*11)/11;
+        pair.push('rgb('+dark.map((d,k)=>Math.round(d+(lit[k]-d)*t)).join(',')+')');
+      }
+      row.push(pair);
+    }
+    out.push(row);
+  }
+  return out;
+}
+for(const s of ISLANDS){
+  s.geoNear=[[.98,.05],[.84,.18],[.66,.40],[.46,.64],[.26,.86],[.12,.98]].map(([f,h])=>ringGeo(s,f,h,18));
+  s.geoFar=[[.98,.05],[.72,.34],[.42,.68],[.17,.97]].map(([f,h])=>ringGeo(s,f,h,14));
+  s.geoShadow=ringGeo(s,1.22,0.002,12);s.geoFoam=ringGeo(s,1.13,0.005,18);s.geoSand=ringGeo(s,1.06,0.01,18);
+  s.colNear=facetCols(s,18,5);s.colFar=facetCols(s,14,3);
+  s.texPts=[];for(let k=0;k<26;k++){const a=k*2.399+s.x*0.01,frac=0.22+((k*37)%62)/100;
+    const tx=s.x+Math.cos(a)*s.r*frac,tz=s.z+Math.sin(a)*s.r*frac;
+    s.texPts.push([tx,terrainH(tx,tz)+2,tz]);}
+  s.sparkPts=[];for(let k=0;k<14;k++){const a=k*2.399+s.z*0.01,frac=0.12+((k*29)%40)/100;
+    const tx=s.x+Math.cos(a)*s.r*frac,tz=s.z+Math.sin(a)*s.r*frac;
+    s.sparkPts.push([tx,terrainH(tx,tz)+3,tz,k]);}
+}
 /* ---------------- state ---------------- */
 const DAWN=360; /* seconds until dawn: the deadline */
 let mode='title'; /* title | fly | pause | over */
@@ -150,15 +197,37 @@ addEventListener('blur',()=>{if(mode==='fly')mode='pause';});
 
 /* ---------------- audio: engine hum + chimes, built on first input ---------------- */
 let AC=null,master=null,engOsc=null,engGain=null,engSub=null,windGain=null,windFilter=null,analyser=null,padGain=null,bellT=5;
+let comp=null,verb=null,verbGain=null,chopOsc=null,chopDepth=null,splashGain=null;
 function ensureAudio(){
   if(AC||typeof AudioContext==='undefined')return;
   try{
     AC=new AudioContext();master=AC.createGain();master.gain.value=soundOn?0.5:0;
-    analyser=AC.createAnalyser();analyser.fftSize=2048;master.connect(analyser);analyser.connect(AC.destination);
+    /* mastering: a glue compressor so stacked chime+thunder+engine can
+       never clip, however many sounds land on the same frame */
+    comp=AC.createDynamicsCompressor();
+    comp.threshold.value=-18;comp.knee.value=18;comp.ratio.value=4;
+    comp.attack.value=0.003;comp.release.value=0.24;
+    analyser=AC.createAnalyser();analyser.fftSize=2048;
+    master.connect(comp);comp.connect(analyser);analyser.connect(AC.destination);
+    /* night-air reverb: generated stereo impulse (decaying noise, 1.4 s),
+       fed by a send from chimes/bells so notes hang in the cold air */
+    verb=AC.createConvolver();verb.normalize=false;
+    {const len=Math.floor(AC.sampleRate*1.4),imp=AC.createBuffer(2,len,AC.sampleRate);
+     for(let ch2=0;ch2<2;ch2++){const d=imp.getChannelData(ch2);
+       for(let i=0;i<len;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/len,2.6);}
+     verb.buffer=imp;}
+    verbGain=AC.createGain();verbGain.gain.value=0.06;
+    verb.connect(verbGain);verbGain.connect(master);
     engOsc=AC.createOscillator();engOsc.type='sawtooth';engOsc.frequency.value=70;
     const f=AC.createBiquadFilter();f.type='lowpass';f.frequency.value=420;
     engGain=AC.createGain();engGain.gain.value=0;
-    engOsc.connect(f);f.connect(engGain);engGain.connect(master);engOsc.start();
+    /* propeller chop: amplitude modulation at blade rate, so the engine
+       putters like a prop instead of droning like a synth */
+    const chopGain=AC.createGain();chopGain.gain.value=0.82;
+    chopOsc=AC.createOscillator();chopOsc.type='sine';chopOsc.frequency.value=34;
+    chopDepth=AC.createGain();chopDepth.gain.value=0.18;
+    chopOsc.connect(chopDepth);chopDepth.connect(chopGain.gain);chopOsc.start();
+    engOsc.connect(f);f.connect(engGain);engGain.connect(chopGain);chopGain.connect(master);engOsc.start();
     /* sub oscillator an octave under the engine: body, not just buzz */
     engSub=AC.createOscillator();engSub.type='sine';engSub.frequency.value=35;
     const sg=AC.createGain();sg.gain.value=0.5;
@@ -177,6 +246,11 @@ function ensureAudio(){
     windFilter=AC.createBiquadFilter();windFilter.type='bandpass';windFilter.frequency.value=600;windFilter.Q.value=0.6;
     windGain=AC.createGain();windGain.gain.value=0;
     ns.connect(windFilter);windFilter.connect(windGain);windGain.connect(master);ns.start();
+    /* float splash: lowpassed noise loop, gain follows water contact */
+    const ns2=AC.createBufferSource();ns2.buffer=nb;ns2.loop=true;ns2.playbackRate.value=0.7;
+    const sf=AC.createBiquadFilter();sf.type='lowpass';sf.frequency.value=900;
+    splashGain=AC.createGain();splashGain.gain.value=0;
+    ns2.connect(sf);sf.connect(splashGain);splashGain.connect(master);ns2.start();
   }catch(err){AC=null;}
 }
 /* pan: -1 left .. +1 right, from the event's relative bearing (spatial audio) */
@@ -189,6 +263,7 @@ function chime(freq,dur,type,pan,vol){
   const o=AC.createOscillator(),g=AC.createGain();o.type=type||'sine';o.frequency.value=freq;
   g.gain.setValueAtTime(vol||0.22,AC.currentTime);g.gain.exponentialRampToValueAtTime(0.001,AC.currentTime+dur);
   o.connect(g);g.connect(dest);o.start();o.stop(AC.currentTime+dur);
+  if(verb){const wet=AC.createGain();wet.gain.value=0.38;g.connect(wet);wet.connect(verb);}
   const o2=AC.createOscillator(),g2=AC.createGain();o2.type='sine';o2.frequency.value=freq*2;
   g2.gain.setValueAtTime((vol||0.22)*0.27,AC.currentTime);
   g2.gain.exponentialRampToValueAtTime(0.001,AC.currentTime+dur*0.7);
@@ -211,6 +286,32 @@ function thunder(){
       if(d<bd){bd=d;pan=panOf(st.x,st.z);}}
     dest.pan.value=pan;dest.connect(master);}
   ns.connect(f);f.connect(g);g.connect(dest);ns.start();
+}
+/* ring whoosh: bandpass noise sweep as the gate rushes past the airframe */
+function whoosh(){
+  if(!AC||!soundOn)return;
+  const nb=AC.createBuffer(1,AC.sampleRate*0.45,AC.sampleRate),nd=nb.getChannelData(0);
+  for(let i=0;i<nd.length;i++)nd[i]=Math.random()*2-1;
+  const ns=AC.createBufferSource();ns.buffer=nb;
+  const f=AC.createBiquadFilter();f.type='bandpass';f.Q.value=1.4;
+  f.frequency.setValueAtTime(420,AC.currentTime);
+  f.frequency.exponentialRampToValueAtTime(1900,AC.currentTime+0.16);
+  f.frequency.exponentialRampToValueAtTime(520,AC.currentTime+0.42);
+  const g=AC.createGain();
+  g.gain.setValueAtTime(0.001,AC.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.30,AC.currentTime+0.15);
+  g.gain.exponentialRampToValueAtTime(0.001,AC.currentTime+0.45);
+  ns.connect(f);f.connect(g);g.connect(master);ns.start();
+}
+/* touchdown thump: sine drop + soft noise knock, felt through the floats */
+function thump(hard){
+  if(!AC||!soundOn)return;
+  const o=AC.createOscillator(),g=AC.createGain();o.type='sine';
+  o.frequency.setValueAtTime(hard?110:92,AC.currentTime);
+  o.frequency.exponentialRampToValueAtTime(42,AC.currentTime+0.28);
+  g.gain.setValueAtTime(hard?0.5:0.34,AC.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001,AC.currentTime+0.34);
+  o.connect(g);g.connect(master);o.start();o.stop(AC.currentTime+0.36);
 }
 function dropCargo(){
   if(cargoLeft<=0){say('Cargo bay empty — all 4 parcels dropped');return;}
@@ -334,7 +435,10 @@ function step(dt){
   fuel=Math.max(0,fuel-dt*(0.06+P.thr*0.15));
   if(fuel<=0){P.thr=0;if(P.spd<20&&P.y<60){finish(false,'Out of fuel over dark water — the post goes by boat tonight.');return;}}
   if(engOsc){engOsc.frequency.value=52+P.thr*74+(storm?6:0);engGain.gain.value=0.028+P.thr*0.05;
-    if(engSub)engSub.frequency.value=(52+P.thr*74)/2;}
+    if(engSub)engSub.frequency.value=(52+P.thr*74)/2;
+    if(chopOsc)chopOsc.frequency.value=16+P.thr*40;}
+  if(splashGain){const onWater=P.y<8&&terrainH(P.x,P.z)<3;
+    splashGain.gain.value=onWater?clamp(P.spd/420,0,0.13):0;}
   if(windGain){windGain.gain.value=clamp((P.spd-24)/900,0,0.075)+(storm?0.05:0);
     windFilter.frequency.value=420+P.spd*7+(storm?260:0);}
   /* sparse pentatonic bell over the pad, panned toward the next ring */
@@ -343,7 +447,7 @@ function step(dt){
     const scale=[523.25,587.33,659.25,783.99,880];
     const nr2=RINGS[ringIdx];
     chime(scale[Math.floor(rng()*scale.length)],1.6,'sine',nr2?panOf(nr2.x,nr2.z):0,0.045);}
-  if(stall){stallBeepT-=dt;if(stallBeepT<=0){stallBeepT=0.55;chime(Math.floor(simT*2)%2?880:1180,0.13,'square');}}
+  if(stall){shake=Math.max(shake,0.35);stallBeepT-=dt;if(stallBeepT<=0){stallBeepT=0.55;chime(Math.floor(simT*2)%2?880:1180,0.13,'square');}}
   /* exhaust puffs + wingtip vapour in hard turns */
   if(rng()<dt*22)puffs.push({x:P.x-Math.sin(a)*8,z:P.z-Math.cos(a)*8,y:P.y-2,t:0});
   for(const q of puffs)q.t+=dt;
@@ -368,7 +472,7 @@ function step(dt){
       combo=comboT>0?Math.min(5,combo+1):1;comboT=26;
       const perfect=radial<12,edge=radial>33;let pts=250*combo+(perfect?200:edge?60:0);if(guide)pts=Math.round(pts/2);
       score+=pts;scoreParts.rings+=pts;{const nr=RINGS[ringIdx];const rp=nr?panOf(nr.x,nr.z):0;
-      chime(740,0.3,'sine',rp);setTimeout(()=>chime(990,0.35,'sine',rp),110);}
+      whoosh();chime(740,0.3,'sine',rp);setTimeout(()=>chime(990,0.35,'sine',rp),110);}
       if(perfect)setTimeout(()=>chime(1320,0.45),220);
       popup((perfect?'PERFECT CENTRE ':edge?'EDGE THREAD ':'')+'+'+pts+(combo>1?'  COMBO x'+combo:''),W/2,H*0.30,perfect?'#8dffb0':'#ffe97a');
       say(ringIdx>=RINGS.length?'All 18 rings! G = landing assist to the nearest strip — or hold ↓ + S, flare ↑.':
@@ -402,9 +506,11 @@ function step(dt){
   if(P.y<=ground+3||P.y<=3){
     if(onRunway&&P.spd<42&&Math.abs(P.vs)<9&&Math.abs(angDiff(P.hdg,onRunway.hdg))<28||onRunway&&P.spd<42&&Math.abs(P.vs)<9&&Math.abs(angDiff(P.hdg,onRunway.hdg+180))<28){
       P.y=ground+3;
+      thump(Math.abs(P.vs)>6);
       if(ringIdx>=RINGS.length)finish(true,'Wheels down on '+onRunway.name+' before dawn. The night post is delivered.');
       else{const smooth=Math.abs(P.vs)<3.5&&P.spd<34,pts=smooth?300:150;
         score+=pts;scoreParts.landing+=pts;fuel=Math.min(100,fuel+45);
+        thump(!smooth);
         popup((smooth?'SILK TOUCHDOWN ':'TOUCHDOWN ')+'+'+pts+'  ·  REFUELLED',W/2,H*0.40,'#8dffb0');
         say('Touchdown on '+onRunway.name+' (+'+pts+'), tanks topped up. Throttle up (W) — rings remain.');
         P.thr=Math.max(P.thr,0.35);P.pitch=4;P.y=ground+9;}
@@ -459,7 +565,6 @@ function drawSky(){
     gr.addColorStop(0,'#020814');gr.addColorStop(0.45,'#06203c');
     gr.addColorStop(0.72,dawnT>0.75?'#3a2b4d':'#0a3350');gr.addColorStop(1,'#0d4258');return gr;});
   ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
-  /* stars batched into 4 twinkle buckets: one fillStyle each, not 340 */
   for(let b=0;b<4;b++){
     ctx.fillStyle='rgba(220,240,255,'+((0.22+b*0.17)*(1-dawnT*0.5)).toFixed(3)+')';
     for(let i=b;i<stars.length;i+=4){const s=stars[i];
@@ -517,7 +622,7 @@ function drawSky(){
     const spr=drawSky._spr;
     if(spr.width!==W||spr.height!==Math.ceil(H*0.36)){spr.width=W;spr.height=Math.ceil(H*0.36);}
     const realCtx=ctx;ctx=spr.getContext('2d');
-    ctx.clearRect(0,0,spr.width,spr.height);
+    ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,spr.width,spr.height);
   /* far violet curtain, higher and fainter */
   curtain(0.105,0.028,'aurFar',[[0,'rgba(150,90,255,0)'],[0.45,'rgba(140,110,255,0.10)'],
     [0.85,'rgba(110,190,255,0.20)'],[1,'rgba(170,230,255,0.34)']],0.10,
@@ -548,6 +653,17 @@ function drawSky(){
   ctx.fillStyle='#eef5ff';ctx.beginPath();ctx.arc(mx,my,17,0,6.283);ctx.fill();
   ctx.fillStyle='rgba(170,195,225,0.7)';
   ctx.beginPath();ctx.arc(mx-6,my-4,4,0,6.283);ctx.arc(mx+7,my+6,3,0,6.283);ctx.fill();}
+  /* dawn glow gathering in the east as the deadline approaches: the sky
+     itself tells you how much night is left, not just the HUD clock */
+  if(dawnT>0.5&&drawSky._moonX>-9000){
+    const da=(dawnT-0.5)*0.85,dy=H*0.60;
+    const dg=cachedGrad('dawn'+W+'x'+H+'_'+Math.round(mx/64)+'_'+Math.round(da*20),()=>{
+      const gr=ctx.createRadialGradient(mx,dy,10,mx,dy,H*0.55);
+      gr.addColorStop(0,'rgba(255,150,90,'+da.toFixed(3)+')');
+      gr.addColorStop(0.45,'rgba(230,110,130,'+(da*0.45).toFixed(3)+')');
+      gr.addColorStop(1,'rgba(230,110,130,0)');return gr;});
+    ctx.fillStyle=dg;ctx.fillRect(0,H*0.18,W,H*0.48);
+  }
   /* drifting cloud veils, parallax against the heading */
   for(const c of clouds){
     const cx=((c.x*W+simT*c.sp-P.hdg*2.2)%(W+360)+(W+360))%(W+360)-180,cy=c.y*H;
@@ -585,25 +701,27 @@ function drawSea(){
   const gx=Math.round(cam.x/step)*step,gz=Math.round(cam.z/step)*step;
   for(let i=-6;i<=6;i++){
     let prev=null;ctx.beginPath();
-    for(let j=-6;j<=6;j++){const p=proj(gx+i*step,0,gz+j*step);
+    for(let j=-6;j<=6;j+=2){const p=proj(gx+i*step,0,gz+j*step);
       if(p&&p.f<R){if(prev)ctx.lineTo(p.x,p.y);else ctx.moveTo(p.x,p.y);prev=p;}else prev=null;}
     ctx.stroke();
     prev=null;ctx.beginPath();
-    for(let j=-6;j<=6;j++){const p=proj(gx+j*step,0,gz+i*step);
+    for(let j=-6;j<=6;j+=2){const p=proj(gx+j*step,0,gz+i*step);
       if(p&&p.f<R){if(prev)ctx.lineTo(p.x,p.y);else ctx.moveTo(p.x,p.y);prev=p;}else prev=null;}
     ctx.stroke();
   }
   /* world-anchored wave sparkle: jittered sea points that twinkle and
      stream past with real parallax (3 alpha buckets, one fillStyle each) */
   {const ss=360,sgx=Math.round(cam.x/ss)*ss,sgz=Math.round(cam.z/ss)*ss;
+   if(!drawSea._spark){drawSea._spark=[];
+     for(let i=-6;i<=6;i++)for(let j=-6;j<=6;j++)
+       drawSea._spark.push([i,j,Math.sin(i*12.9+j*78.2)*140,Math.cos(i*39.3-j*11.7)*140,i*31+j*17]);}
    for(let b=0;b<3;b++){
      ctx.fillStyle='rgba(170,230,255,'+(0.10+b*0.13)+')';
-     for(let i=-6;i<=6;i++)for(let j=-6;j<=6;j++){
+     for(const sp2 of drawSea._spark){
+       const i=sp2[0],j=sp2[1];
        if(((i*7+j*13)%3+3)%3!==b)continue;
-       const hx=Math.sin((sgx+i*ss)*0.37+(sgz+j*ss)*0.91)*140;
-       const hz=Math.cos((sgx+i*ss)*0.53-(sgz+j*ss)*0.29)*140;
-       if(Math.sin(simT*2.6+(i*31+j*17))<0.1)continue;
-       const p=proj(sgx+i*ss+hx,0,sgz+j*ss+hz);
+       if(Math.sin(simT*2.6+sp2[4])<0.1)continue;
+       const p=proj(sgx+i*ss+sp2[2],0,sgz+j*ss+sp2[3]);
        if(!p||p.f>2600)continue;
        const wdt2=clamp(26*p.s,2,30);
        ctx.fillRect(p.x-wdt2/2,p.y,wdt2,1.8);
@@ -636,73 +754,64 @@ function drawSea(){
     ctx.beginPath();ctx.ellipse(p.x,p.y,rw3,rw3*0.13,0,0,6.283);ctx.fill();
   }
 }
-function islandRing(s,frac,hFrac,seg){
-  const pts=[];
-  for(let i=0;i<seg;i++){
-    const a=i/seg*6.283;
-    /* irregular coastline/ridges: deterministic per-island noise so no
-       island reads as a perfect facet disc */
-    const rn=1+(0.11*Math.sin(a*3+s.x*0.01)+0.07*Math.sin(a*5+s.z*0.013)+0.04*Math.sin(a*8+s.x*0.003))*Math.min(1,frac);
-    const hn=1+0.16*Math.sin(a*4+s.z*0.01)*hFrac;
-    const x=s.x+Math.cos(a)*s.r*frac*rn,z=s.z+Math.sin(a)*s.r*frac*rn;
-    pts.push(proj(x,s.h*hFrac*hn,z));
-  }
-  return pts;
-}
+function tri(a,b,c,col){if(!a||!b||!c)return;
+  ctx.fillStyle=col;ctx.beginPath();
+  ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.lineTo(c.x,c.y);ctx.closePath();ctx.fill();}
+function projRing(geo){const pts=new Array(geo.length);
+  for(let i=0;i<geo.length;i++)pts[i]=proj(geo[i][0],geo[i][1],geo[i][2]);return pts;}
 function drawIslands(){
-  const sorted=ISLANDS.map(s=>({s,d:Math.hypot(s.x-cam.x,s.z-cam.z)})).sort((a,b)=>b.d-a.d);
-  for(const {s,d} of sorted){
+  const sorted=drawIslands._sorted||(drawIslands._sorted=ISLANDS.slice());
+  for(const s of sorted)s._d=Math.hypot(s.x-cam.x,s.z-cam.z);
+  sorted.sort((a,b)=>b._d-a._d);
+  for(const s of sorted){const d=s._d;
     if(d>4600)continue;
     const c=proj(s.x,s.h*0.4,s.z);if(!c&&d>s.r)continue;
     if(c&&d>s.r){const rp=s.r*c.s; /* offscreen cull */
       if(c.x<-rp-60||c.x>W+rp+60||c.y<-rp||c.y>H+rp)continue;}
-    /* contour rings computed ONCE and shared by bands/ridge/haze (perf) */
-    const seg=14;
-    const rBase=islandRing(s,0.98,0.05,seg),rMid=islandRing(s,0.72,0.34,seg),
-          rHi=islandRing(s,0.42,0.68,seg),rTop=islandRing(s,0.17,0.97,seg);
+    const near=d<1650,seg=near?18:14;
+    const rings=(near?s.geoNear:s.geoFar).map(projRing);
+    const rBase=rings[0],rTop=rings[rings.length-1];
     if(c&&d<3000){ /* aurora/moon sheen reflected around the shore */
       const rw2=s.r*c.s*1.25;
       ctx.fillStyle='rgba(64,255,170,0.05)';
       ctx.beginPath();ctx.ellipse(c.x,c.y+s.h*0.34*c.s,rw2,rw2*0.16,0,0,6.283);ctx.fill();}
-    if(d<2800)poly(islandRing(s,1.22,0.002,12),'rgba(2,12,24,0.45)'); /* contact shadow */
-    poly(islandRing(s,1.13,0.005,18),'rgba(180,225,240,0.35)');      /* shore foam */
-    poly(islandRing(s,1.06,0.01,18),'rgba(214,190,140,0.85)');        /* sand shore */
-    /* faceted mountain: triangle bands between contour rings, strong
-       moonlit/shadow contrast by azimuth so slopes read as real 3D relief */
-    const rings=[rBase,rMid,rHi,rTop];
-    const pal=s.snow?[['#14363a','#2a5f57'],['#386276','#7cabbc'],['#aecfe6','#ffffff']]
-                    :[['#0a3328','#1d6e50'],['#0e4536','#257d5a'],['#125c46','#2c9168']];
-    for(let bi=0;bi<3;bi++){
+    if(d<2800)poly(projRing(s.geoShadow),'rgba(2,12,24,0.45)'); /* contact shadow */
+    poly(projRing(s.geoFoam),'rgba(180,225,240,0.35)');      /* shore foam */
+    poly(projRing(s.geoSand),'rgba(214,190,140,0.85)');        /* sand shore */
+    /* faceted mountain: triangle bands between contour rings, continuous
+       moonlit/shadow shading by azimuth so slopes read as real 3D relief */
+    const cols=near?s.colNear:s.colFar;
+    for(let bi=0;bi<rings.length-1;bi++){
       const lo=rings[bi],hi=rings[bi+1];
-      for(let i=0;i<seg;i++){
-        const j=(i+1)%seg,az=i/seg*6.283;
-        const lit=Math.cos(az-2.2)>0; /* moon from north-west */
-        poly([lo[i],lo[j],hi[j]],pal[bi][lit?1:0]);
-        poly([lo[i],hi[j],hi[i]],pal[bi][lit?0:1]);
-      }
-    }
+      for(let i=0;i<seg;i++){const j=(i+1)%seg;
+        tri(lo[i],lo[j],hi[j],cols[bi][i][0]);
+        tri(lo[i],hi[j],hi[i],cols[bi][i][1]);}}
     poly(rTop,s.snow?'#f4faff':'#2c9168');                             /* snowcap / crown */
-    /* moonlit ridge lines on the lit side + dark cliff base: relief edges */
+    /* moonlit ridge lines on the lit side: relief edges */
     ctx.lineWidth=1.6;
-    for(const ring of[rMid,rHi]){
-      ctx.strokeStyle='rgba(220,245,255,0.28)';ctx.beginPath();let pen=false;
+    for(const ring of[rings[1],rings[rings.length-2]]){
+      ctx.strokeStyle='rgba(220,245,255,0.26)';ctx.beginPath();let pen=false;
       for(let i=0;i<=seg;i++){const p=ring[i%seg],az=(i%seg)/seg*6.283;
         if(p&&Math.cos(az-2.2)>0.15){if(pen)ctx.lineTo(p.x,p.y);else ctx.moveTo(p.x,p.y);pen=true;}
         else pen=false;}
       ctx.stroke();
     }
-    /* rock/grass texture strokes on near islands (deterministic per island) */
+    /* rock/grass texture strokes + snow sparkle on near islands */
     if(d<2300&&c){
       ctx.strokeStyle=s.snow?'rgba(70,110,140,0.5)':'rgba(6,40,30,0.55)';ctx.lineWidth=1.4;
       ctx.beginPath();
-      for(let k=0;k<26;k++){
-        const a=k*2.399+s.x*0.01,frac=0.22+((k*37)%62)/100;
-        const tx=s.x+Math.cos(a)*s.r*frac,tz=s.z+Math.sin(a)*s.r*frac;
-        const p=proj(tx,terrainH(tx,tz)+2,tz);if(!p)continue;
+      for(const tp of s.texPts){
+        const p=proj(tp[0],tp[1],tp[2]);if(!p)continue;
         const tl=clamp(9*p.s,2,14);
         ctx.moveTo(p.x,p.y);ctx.lineTo(p.x+tl*0.5,p.y-tl);
       }
       ctx.stroke();
+      if(s.snow){ctx.fillStyle='rgba(255,255,255,0.8)';
+        for(const tp of s.sparkPts){
+          if(Math.sin(simT*3+tp[3]*2.7+s.x)<0.55)continue;
+          const p=proj(tp[0],tp[1],tp[2]);if(!p)continue;
+          const gl=clamp(2.2*p.s,1,3.4);ctx.fillRect(p.x-gl/2,p.y-gl/2,gl,gl);
+        }}
       /* summit moon-glint */
       const sp=proj(s.x,s.h,s.z);
       if(sp){ctx.fillStyle='rgba(240,250,255,0.35)';
@@ -712,34 +821,54 @@ function drawIslands(){
       poly(rBase,'rgba(96,150,190,'+hz.toFixed(3)+')');}
     if(s.light)drawLighthouse(s);
   }
-  /* pine silhouettes and village lights near the camera */
+  /* pine silhouettes near the camera, batched into one path/fill */
   ctx.fillStyle='#06231f';ctx.beginPath();
   for(const t of pines){const dx=t.x-cam.x,dz=t.z-cam.z;if(dx*dx+dz*dz>2400*2400)continue;
     const p=proj(t.x,t.y,t.z);if(!p||p.f>2400)continue;
     const hgt=t.h*p.s;if(hgt<3)continue;
-    /* two-tier pine silhouette, all batched into one path/fill */
     ctx.moveTo(p.x,p.y-hgt);ctx.lineTo(p.x-hgt*0.20,p.y-hgt*0.38);ctx.lineTo(p.x+hgt*0.20,p.y-hgt*0.38);ctx.closePath();
     ctx.moveTo(p.x,p.y-hgt*0.62);ctx.lineTo(p.x-hgt*0.30,p.y);ctx.lineTo(p.x+hgt*0.30,p.y);ctx.closePath();
   }
   ctx.fill();
-  /* village lights: warm halo pass + bright core, batched rects not arcs */
+  /* village lights: project once, halo + core passes reuse the points */
+  const litPts=drawIslands._lit||(drawIslands._lit=[]);litPts.length=0;
+  for(const t of townLights){const dx=t.x-cam.x,dz=t.z-cam.z;if(dx*dx+dz*dz>3200*3200)continue;
+    const p=proj(t.x,t.y+6,t.z);if(p&&p.f<3200)litPts.push(p);}
   for(const pass of[0,1]){
-    ctx.fillStyle=pass?'rgba(255,214,130,0.95)':'rgba(255,180,80,0.16)';
-    for(const t of townLights){const dx=t.x-cam.x,dz=t.z-cam.z;if(dx*dx+dz*dz>3200*3200)continue;
-      const p=proj(t.x,t.y+6,t.z);if(!p||p.f>3200)continue;
-      const r=clamp(2.6*p.s,1,4)*(pass?1:3.4);
+    ctx.fillStyle=pass?'rgba(255,214,130,0.95)':'rgba(255,180,80,0.10)';
+    for(const p of litPts){
+      const r=pass?clamp(2.6*p.s,1,4):clamp(5.5*p.s,2,7);
       ctx.fillRect(p.x-r,p.y-r,r*2,r*2);
     }
   }
-  /* village houses with lit windows and snow-dusted roofs, near camera */
+  /* village houses: ground shadow, shaded side wall, roof ridge, chimney
+     smoke and lit windows — built boxes on the slope, not pasted icons */
   for(const hs of houses){
     const gy=hs.y;if(gy<4)continue;
     const hdx=hs.x-cam.x,hdz=hs.z-cam.z;if(hdx*hdx+hdz*hdz>1900*1900)continue;
     const p=proj(hs.x,gy,hs.z);if(!p||p.f>1900)continue;
     const w=hs.w*p.s,h=hs.h*p.s;if(w<3)continue;
-    ctx.fillStyle='#2a2118';ctx.fillRect(p.x-w/2,p.y-h,w,h);
-    ctx.fillStyle='#7a3b30';ctx.beginPath();
+    const dx2=w>13?w*0.30:0,dy2=w>13?h*0.22:0; /* side-face offset: fake 3D extrusion */
+    ctx.fillStyle='rgba(2,12,20,0.38)';
+    ctx.fillRect(p.x-w*0.62+dx2*0.6,p.y-1,w*1.3,Math.max(2,h*0.16));
+    ctx.fillStyle='#17100a'; /* side wall in shade */
+    ctx.beginPath();ctx.moveTo(p.x+w/2,p.y);ctx.lineTo(p.x+w/2+dx2,p.y-dy2);
+    ctx.lineTo(p.x+w/2+dx2,p.y-h-dy2);ctx.lineTo(p.x+w/2,p.y-h);ctx.closePath();ctx.fill();
+    ctx.fillStyle='#3a2a1a';ctx.fillRect(p.x-w/2,p.y-h,w,h); /* front wall */
+    ctx.fillStyle='#5e2a22'; /* roof side plane */
+    ctx.beginPath();ctx.moveTo(p.x,p.y-h*1.55);ctx.lineTo(p.x+dx2,p.y-h*1.55-dy2);
+    ctx.lineTo(p.x+w*0.62+dx2,p.y-h-dy2);ctx.lineTo(p.x+w*0.62,p.y-h);ctx.closePath();ctx.fill();
+    ctx.fillStyle='#8a4438';ctx.beginPath(); /* roof front plane */
     ctx.moveTo(p.x-w*0.62,p.y-h);ctx.lineTo(p.x,p.y-h*1.55);ctx.lineTo(p.x+w*0.62,p.y-h);ctx.closePath();ctx.fill();
+    ctx.strokeStyle='rgba(255,220,200,0.5)';ctx.lineWidth=Math.max(1,h*0.05);
+    ctx.beginPath();ctx.moveTo(p.x-w*0.62,p.y-h);ctx.lineTo(p.x,p.y-h*1.55);ctx.stroke();
+    if(w>9){ /* chimney + drifting smoke wisp */
+      ctx.fillStyle='#241a12';ctx.fillRect(p.x+w*0.20,p.y-h*1.62,w*0.13,h*0.34);
+      const ph2=((simT*0.35+hs.x*0.01)%1+1)%1;
+      ctx.fillStyle='rgba(205,225,240,'+(0.20*(1-ph2)).toFixed(3)+')';
+      ctx.beginPath();ctx.ellipse(p.x+w*0.26+ph2*w*0.5,p.y-h*1.62-ph2*h*1.1,
+        w*(0.10+ph2*0.16),h*(0.08+ph2*0.10),0,0,6.283);ctx.fill();
+    }
     ctx.fillStyle='rgba(255,214,120,0.95)';
     ctx.fillRect(p.x-w*0.28,p.y-h*0.68,Math.max(1.4,w*0.16),Math.max(1.4,h*0.3));
     ctx.fillRect(p.x+w*0.12,p.y-h*0.68,Math.max(1.4,w*0.16),Math.max(1.4,h*0.3));
@@ -835,8 +964,10 @@ function drawStorms(){
   }
 }
 function drawRings(){
-  const order=RINGS.map((r,i)=>({r,i,d:Math.hypot(r.x-cam.x,r.z-cam.z)})).sort((a,b)=>b.d-a.d);
-  for(const {r,i} of order){
+  const order=drawRings._order||(drawRings._order=RINGS.map((r,i)=>i));
+  order.sort((a,b)=>{const ra=RINGS[a],rb=RINGS[b];
+    return Math.hypot(rb.x-cam.x,rb.z-cam.z)-Math.hypot(ra.x-cam.x,ra.z-cam.z);});
+  for(const i of order){const r=RINGS[i];
     const c=proj(r.x,r.y,r.z);if(!c||c.f>6000)continue;
     const rad=clamp(r.r*c.s,3,340);
     const isNext=i===ringIdx;
@@ -851,6 +982,12 @@ function drawRings(){
     ctx.strokeStyle=isNext?'rgba(255,244,190,0.95)':'rgba(220,255,255,0.5)';
     ctx.lineWidth=clamp(2*c.s,1,3.4);
     ctx.beginPath();ctx.ellipse(c.x,c.y,rad*0.86*pulse,rad*0.79*pulse,0,0,6.283);ctx.stroke();
+    if(rad>16){ /* torus shading: moonlit top arc, shadowed underside */
+      ctx.strokeStyle='rgba(255,255,255,0.75)';ctx.lineWidth=clamp(2.6*c.s,1.2,4.4);
+      ctx.beginPath();ctx.ellipse(c.x,c.y,rad*pulse,rad*0.92*pulse,0,Math.PI*1.08,Math.PI*1.62);ctx.stroke();
+      ctx.strokeStyle='rgba(30,20,0,0.45)';
+      ctx.beginPath();ctx.ellipse(c.x,c.y,rad*pulse,rad*0.92*pulse,0,Math.PI*0.12,Math.PI*0.72);ctx.stroke();
+    }
     if(isNext){ctx.fillStyle='rgba(255,218,100,0.07)';
       ctx.beginPath();ctx.ellipse(c.x,c.y,rad*pulse,rad*0.92*pulse,0,0,6.283);ctx.fill();
       ctx.fillStyle='rgba(255,226,140,0.08)';
@@ -872,6 +1009,41 @@ function drawRings(){
       ctx.strokeText(label,lx,ly);ctx.fillText(label,lx,ly);
     }
   }
+}
+/* where a parcel dropped NOW would land: integrates the exact parcel
+   physics (momentum, gravity 16, drag) ahead of the plane. Green when the
+   predicted splash is inside an unhit drop zone's scoring radius. */
+function predictDrop(){
+  const a=P.hdg*D2R;
+  let x=P.x,z=P.z,y=P.y-4,vx=Math.sin(a)*P.spd*0.85,vz=Math.cos(a)*P.spd*0.85,vy=-2;
+  const dt=0.1;
+  for(let i=0;i<120;i++){
+    vy-=16*dt;vx*=1-dt*0.25;vz*=1-dt*0.25;
+    x+=vx*dt;z+=vz*dt;y+=vy*dt;
+    const g=Math.max(terrainH(x,z),0);
+    if(y<=g+1)return{x:x,z:z,y:g+1};
+  }
+  return{x:x,z:z,y:Math.max(terrainH(x,z),0)+1};
+}
+function drawDropSight(){
+  if(mode!=='fly'||cargoLeft<=0)return;
+  if(!drawDropSight._c||simT-drawDropSight._t>0.08){
+    drawDropSight._c=predictDrop();drawDropSight._t=simT;}
+  const pr=drawDropSight._c;
+  let bd=1e9;for(const d of DROPS){if(!d.hit)bd=Math.min(bd,Math.hypot(pr.x-d.x,pr.z-d.z));}
+  const p=proj(pr.x,pr.y+2,pr.z);if(!p||p.f>4200)return;
+  const inZone=bd<260,r=clamp(20*p.s,6,44);
+  const col=inZone?'#8dffb0':'rgba(255,200,120,0.9)';
+  ctx.strokeStyle=col;ctx.lineWidth=2.6;
+  const pulse=1+Math.sin(simT*5)*0.12;
+  ctx.beginPath();ctx.ellipse(p.x,p.y,r*pulse,r*0.36*pulse,0,0,6.283);ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(p.x-r*0.7,p.y-r*0.25);ctx.lineTo(p.x+r*0.7,p.y+r*0.25);
+  ctx.moveTo(p.x+r*0.7,p.y-r*0.25);ctx.lineTo(p.x-r*0.7,p.y+r*0.25);ctx.stroke();
+  if(inZone){ctx.font='800 14px system-ui,sans-serif';ctx.textAlign='center';
+    ctx.strokeStyle='rgba(4,16,31,0.9)';ctx.lineWidth=4;
+    ctx.strokeText('DROP SIGHT ✓ SPACE',p.x,p.y-r*0.36-8);
+    ctx.fillStyle='#8dffb0';ctx.fillText('DROP SIGHT ✓ SPACE',p.x,p.y-r*0.36-8);}
 }
 function drawParcels(){
   for(const c of parcels){
@@ -1204,7 +1376,8 @@ function drawHUD(){
     ctx.beginPath();ctx.moveTo(0,-17*S);ctx.lineTo(11*S,10*S);ctx.lineTo(0,4*S);ctx.lineTo(-11*S,10*S);
     ctx.closePath();ctx.fill();ctx.stroke();ctx.restore();
     ctx.font='800 '+(17*S)+'px system-ui,sans-serif';ctx.textAlign='center';ctx.fillStyle='#ffe97a';
-    if(glabel)ctx.fillText(glabel,ax,ay+34*S);
+    if(glabel){ctx.strokeStyle='rgba(4,16,31,0.9)';ctx.lineWidth=4*S;
+      ctx.strokeText(glabel,ax,ay+34*S);ctx.fillText(glabel,ax,ay+34*S);}
     if(ringIdx>=RINGS.length&&!guide){
       ctx.font='800 '+(16*S)+'px system-ui,sans-serif';ctx.fillStyle='#a8e6ff';
       ctx.fillText('hold ↓ descend · S slow · ↑ flare — or G landing assist',W/2,H*0.645);}
@@ -1316,7 +1489,7 @@ function render(){
   ctx.save();
   if(shake>0&&mode==='fly'&&!REDUCED)ctx.translate((rng()-0.5)*10*shake,(rng()-0.5)*8*shake);
   setupCam();
-  drawSky();drawSea();drawIslands();drawRunways();drawDrops();drawStorms();drawRings();drawParcels();drawPuffs();
+  drawSky();drawSea();drawIslands();drawRunways();drawDrops();drawDropSight();drawStorms();drawRings();drawParcels();drawPuffs();
   drawPlane();
   ctx.restore();
   /* cinematic vignette */
@@ -1325,7 +1498,7 @@ function render(){
   render._vg.addColorStop(0,'rgba(0,0,0,0)');render._vg.addColorStop(1,'rgba(1,6,16,0.42)');}
   ctx.fillStyle=render._vg;ctx.fillRect(0,0,W,H);
   if(flash>0.3){ctx.fillStyle='rgba(230,240,255,'+((flash-0.3)*0.35).toFixed(2)+')';ctx.fillRect(0,0,W,H);}
-  if(mode!=='title')drawHUD();
+  if(mode==='fly'||mode==='pause')drawHUD();
   drawOverlays();
 }
 
@@ -1349,6 +1522,13 @@ if(new URLSearchParams(location.search).get('test')){
   dropCargo();
   for(let i=0;i<30*12&&parcels.some(c=>!c.landed);i++)step(1/30);
   out.drop={hit:DROPS[0].hit,score:DROPS[0].score,cargoLeft:cargoLeft};
+  /* 2b. drop-sight prediction must match where the parcel actually lands */
+  reset();mode='fly';guide=false;
+  P={x:900,z:300,y:330,hdg:40,pitch:0,roll:0,spd:58,thr:0.6,vs:0};
+  const sight=predictDrop();dropCargo();
+  for(let i=0;i<30*14&&parcels.some(c=>!c.landed);i++)step(1/30);
+  out.dropSight={errM:parcels.length?+Math.hypot(parcels[0].x-sight.x,parcels[0].z-sight.z).toFixed(1):-1,
+    landed:parcels.length?parcels[0].landed:false};
   /* 3. stall warning state at low speed */
   reset();mode='fly';P.spd=20;P.thr=0;step(1/30);
   out.stall={spd:+P.spd.toFixed(1),vs:+P.vs.toFixed(1)};
@@ -1379,7 +1559,7 @@ if(new URLSearchParams(location.search).get('test')){
   out.timeout={mode:mode,won:won};
   reset();mode='fly';const t0=performance.now();for(let i=0;i<240;i++){step(1/60);render();}
   out.perf={msPerFrame:+((performance.now()-t0)/240).toFixed(2),canvas:W+'x'+H};
-  out.pass=out.autopilot.rings===18&&out.autopilot.won&&out.manualLanding.won&&out.drop.hit&&out.win.won&&out.timeout.mode==='over'&&!out.timeout.won;
+  out.pass=out.autopilot.rings===18&&out.autopilot.won&&out.manualLanding.won&&out.drop.hit&&out.dropSight.landed&&out.dropSight.errM<25&&out.win.won&&out.timeout.mode==='over'&&!out.timeout.won;
   document.title='AURORA-TEST '+(out.pass?'PASS':'FAIL');
   const pre=document.createElement('pre');pre.id='test-results';
   pre.textContent=JSON.stringify(out);document.body.appendChild(pre);
@@ -1393,7 +1573,7 @@ if(new URLSearchParams(location.search).get('audiotest')){
   function level(){if(!analyser)return{rms:0,peak:0};analyser.getFloatTimeDomainData(buf);
     let sum=0,pk=0;for(const v of buf){sum+=v*v;pk=Math.max(pk,Math.abs(v));}
     return{rms:+Math.sqrt(sum/buf.length).toFixed(4),peak:+pk.toFixed(4)};}
-  const hush=()=>{if(engGain)engGain.gain.value=0;if(windGain)windGain.gain.value=0;if(padGain)padGain.gain.value=0;};
+  const hush=()=>{if(engGain)engGain.gain.value=0;if(windGain)windGain.gain.value=0;if(padGain)padGain.gain.value=0;if(splashGain)splashGain.gain.value=0;};
   const phases=[
     ['engine+wind cruise',()=>{P.thr=0.85;P.spd=72;for(let i=0;i<20;i++)step(1/30);}],
     ['ring chime',()=>{hush();chime(740,0.3);}],
@@ -1401,18 +1581,23 @@ if(new URLSearchParams(location.search).get('audiotest')){
     ['stall beep',()=>{hush();chime(1180,0.13,'square');}],
     ['thunder',()=>{hush();thunder();}],
     ['win arpeggio',()=>{hush();[523,659,784,1047].forEach((f,i)=>setTimeout(()=>chime(f,0.55),i*150));}],
-    ['aurora pad+bell',()=>{hush();if(padGain)padGain.gain.value=0.05;chime(659.25,1.6,'sine',0.6,0.045);}]
+    ['aurora pad+bell',()=>{hush();if(padGain)padGain.gain.value=0.05;chime(659.25,1.6,'sine',0.6,0.045);}],
+    ['ring whoosh',()=>{hush();whoosh();}],
+    ['touchdown thump',()=>{hush();thump(true);}],
+    ['reverb tail (sampled 650ms after a short chime)',()=>{hush();chime(880,0.16,'sine',0,0.22);},650],
+    ['master stack (chime+thunder+whoosh+thump at once)',()=>{hush();chime(740,0.4);thunder();whoosh();thump(true);}]
   ];
   let pi=0;
   (function next(){
-    if(pi>=phases.length){out.pass=Object.values(out.sounds).every(v=>v.peak>0.01);
+    if(pi>=phases.length){out.chain={compressor:!!comp,reverb:!!verb,propChop:!!chopOsc};
+      out.pass=Object.values(out.sounds).every(v=>v.peak>0.008&&v.peak<0.95)&&out.chain.compressor&&out.chain.reverb;
       document.title='AURORA-AUDIO '+(out.pass?'PASS':'FAIL');
       const pre=document.createElement('pre');pre.id='audio-results';
       pre.textContent=JSON.stringify(out);document.body.appendChild(pre);return;}
-    const [name,fn]=phases[pi++];let best={rms:0,peak:0};fn();
-    let n=0;const iv=setInterval(()=>{const l=level();
+    const [name,fn,delay]=phases[pi++];let best={rms:0,peak:0};fn();
+    setTimeout(()=>{let n=0;const iv=setInterval(()=>{const l=level();
       if(l.peak>best.peak)best=l;
-      if(++n>14){clearInterval(iv);out.sounds[name]=best;next();}},40);
+      if(++n>14){clearInterval(iv);out.sounds[name]=best;next();}},40);},delay||0);
   })();
 }
 /* QA state hook (read-only snapshot for automated playtests) */

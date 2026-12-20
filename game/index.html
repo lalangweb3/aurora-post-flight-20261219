@@ -11,7 +11,7 @@
 </style>
 </head>
 <body>
-<div id="wrap"><canvas id="cv" width="1280" height="480"></canvas></div>
+<div id="wrap"><canvas id="cv" width="1280" height="480" role="img" aria-label="Aurora Post: fly the night mail through 18 sky rings, drop 4 cargo parcels, and land before dawn. Arrow keys pitch and roll, W and S throttle, Space drops cargo, G guide assist."></canvas></div>
 <script>
 'use strict';
 /* AURORA POST — a night-mail amphibian over an aurora archipelago.
@@ -93,6 +93,8 @@ const townLights=[];for(const s of ISLANDS){for(let i=0;i<26;i++){const a=rng()*
 for(const t of pines)t.y=terrainH(t.x,t.z);
 for(const t of townLights)t.y=terrainH(t.x,t.z);
 for(const t of houses)t.y=terrainH(t.x,t.z);
+const mistPatches=[];{const mr=mulberry(777);for(let i=0;i<14;i++)
+  mistPatches.push({x:-2200+mr()*6400,z:-2200+mr()*6400,r:380+mr()*520,a:0.05+mr()*0.05});}
 /* ---------------- state ---------------- */
 const DAWN=360; /* seconds until dawn: the deadline */
 let mode='title'; /* title | fly | pause | over */
@@ -112,6 +114,7 @@ function reset(){
 }
 reset();
 let camMode='chase', soundOn=true, simT=0, propA=0;
+const REDUCED=typeof matchMedia!=='undefined'&&matchMedia('(prefers-reduced-motion: reduce)').matches;
 const keys={};let mouseSteer=null,mouseSteerT=0;
 addEventListener('keydown',e=>{
   if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code))e.preventDefault();
@@ -146,7 +149,7 @@ cv.addEventListener('touchend',e=>{e.preventDefault();if(!e.touches.length)mouse
 addEventListener('blur',()=>{if(mode==='fly')mode='pause';});
 
 /* ---------------- audio: engine hum + chimes, built on first input ---------------- */
-let AC=null,master=null,engOsc=null,engGain=null,windGain=null,windFilter=null,analyser=null;
+let AC=null,master=null,engOsc=null,engGain=null,engSub=null,windGain=null,windFilter=null,analyser=null,padGain=null,bellT=5;
 function ensureAudio(){
   if(AC||typeof AudioContext==='undefined')return;
   try{
@@ -156,6 +159,17 @@ function ensureAudio(){
     const f=AC.createBiquadFilter();f.type='lowpass';f.frequency.value=420;
     engGain=AC.createGain();engGain.gain.value=0;
     engOsc.connect(f);f.connect(engGain);engGain.connect(master);engOsc.start();
+    /* sub oscillator an octave under the engine: body, not just buzz */
+    engSub=AC.createOscillator();engSub.type='sine';engSub.frequency.value=35;
+    const sg=AC.createGain();sg.gain.value=0.5;
+    engSub.connect(sg);sg.connect(engGain);engSub.start();
+    /* aurora pad: two slow-breathing detuned sines, barely-there harmony */
+    padGain=AC.createGain();padGain.gain.value=0.011;padGain.connect(master);
+    for(const fq of[196,293.66]){const po=AC.createOscillator();po.type='sine';
+      po.frequency.value=fq;po.detune.value=fq>250?4:-3;po.connect(padGain);po.start();}
+    const lfo=AC.createOscillator();lfo.frequency.value=0.07;
+    const lg=AC.createGain();lg.gain.value=0.006;
+    lfo.connect(lg);lg.connect(padGain.gain);lfo.start();
     /* wind: looped filtered noise, loudness follows airspeed + storms */
     const nb=AC.createBuffer(1,AC.sampleRate*2,AC.sampleRate),nd=nb.getChannelData(0);
     for(let i=0;i<nd.length;i++)nd[i]=Math.random()*2-1;
@@ -165,15 +179,20 @@ function ensureAudio(){
     ns.connect(windFilter);windFilter.connect(windGain);windGain.connect(master);ns.start();
   }catch(err){AC=null;}
 }
-function chime(freq,dur,type){
+/* pan: -1 left .. +1 right, from the event's relative bearing (spatial audio) */
+function panOf(x,z){const b=(Math.atan2(x-P.x,z-P.z)/D2R+360)%360;
+  return clamp(Math.sin(angDiff(b,P.hdg)*D2R),-0.85,0.85);}
+function chime(freq,dur,type,pan,vol){
   if(!AC||!soundOn)return;
+  const dest=AC.createStereoPanner?AC.createStereoPanner():master;
+  if(dest!==master){dest.pan.value=pan||0;dest.connect(master);}
   const o=AC.createOscillator(),g=AC.createGain();o.type=type||'sine';o.frequency.value=freq;
-  g.gain.setValueAtTime(0.22,AC.currentTime);g.gain.exponentialRampToValueAtTime(0.001,AC.currentTime+dur);
-  o.connect(g);g.connect(master);o.start();o.stop(AC.currentTime+dur);
+  g.gain.setValueAtTime(vol||0.22,AC.currentTime);g.gain.exponentialRampToValueAtTime(0.001,AC.currentTime+dur);
+  o.connect(g);g.connect(dest);o.start();o.stop(AC.currentTime+dur);
   const o2=AC.createOscillator(),g2=AC.createGain();o2.type='sine';o2.frequency.value=freq*2;
-  g2.gain.setValueAtTime(0.06,AC.currentTime);
+  g2.gain.setValueAtTime((vol||0.22)*0.27,AC.currentTime);
   g2.gain.exponentialRampToValueAtTime(0.001,AC.currentTime+dur*0.7);
-  o2.connect(g2);g2.connect(master);o2.start();o2.stop(AC.currentTime+dur*0.7);
+  o2.connect(g2);g2.connect(dest);o2.start();o2.stop(AC.currentTime+dur*0.7);
 }
 /* thunder: filtered noise burst, unmistakably not the engine or a chime */
 function thunder(){
@@ -186,7 +205,12 @@ function thunder(){
   f.frequency.exponentialRampToValueAtTime(90,AC.currentTime+0.8);
   const g=AC.createGain();g.gain.setValueAtTime(0.5,AC.currentTime);
   g.gain.exponentialRampToValueAtTime(0.001,AC.currentTime+0.9);
-  ns.connect(f);f.connect(g);g.connect(master);ns.start();
+  const dest=AC.createStereoPanner?AC.createStereoPanner():master;
+  if(dest!==master){let pan=0,bd=1e18;
+    for(const st of STORMS){const d=Math.hypot(st.x-P.x,st.z-P.z);
+      if(d<bd){bd=d;pan=panOf(st.x,st.z);}}
+    dest.pan.value=pan;dest.connect(master);}
+  ns.connect(f);f.connect(g);g.connect(dest);ns.start();
 }
 function dropCargo(){
   if(cargoLeft<=0){say('Cargo bay empty — all 4 parcels dropped');return;}
@@ -309,9 +333,16 @@ function step(dt){
   P.y=Math.min(P.y,720);
   fuel=Math.max(0,fuel-dt*(0.06+P.thr*0.15));
   if(fuel<=0){P.thr=0;if(P.spd<20&&P.y<60){finish(false,'Out of fuel over dark water — the post goes by boat tonight.');return;}}
-  if(engOsc){engOsc.frequency.value=52+P.thr*74+(storm?6:0);engGain.gain.value=0.028+P.thr*0.05;}
+  if(engOsc){engOsc.frequency.value=52+P.thr*74+(storm?6:0);engGain.gain.value=0.028+P.thr*0.05;
+    if(engSub)engSub.frequency.value=(52+P.thr*74)/2;}
   if(windGain){windGain.gain.value=clamp((P.spd-24)/900,0,0.075)+(storm?0.05:0);
     windFilter.frequency.value=420+P.spd*7+(storm?260:0);}
+  /* sparse pentatonic bell over the pad, panned toward the next ring */
+  bellT-=dt;
+  if(bellT<=0){bellT=6+rng()*6;
+    const scale=[523.25,587.33,659.25,783.99,880];
+    const nr2=RINGS[ringIdx];
+    chime(scale[Math.floor(rng()*scale.length)],1.6,'sine',nr2?panOf(nr2.x,nr2.z):0,0.045);}
   if(stall){stallBeepT-=dt;if(stallBeepT<=0){stallBeepT=0.55;chime(Math.floor(simT*2)%2?880:1180,0.13,'square');}}
   /* exhaust puffs + wingtip vapour in hard turns */
   if(rng()<dt*22)puffs.push({x:P.x-Math.sin(a)*8,z:P.z-Math.cos(a)*8,y:P.y-2,t:0});
@@ -336,7 +367,8 @@ function step(dt){
       r.done=true;ringIdx++;
       combo=comboT>0?Math.min(5,combo+1):1;comboT=26;
       const perfect=radial<12,edge=radial>33;let pts=250*combo+(perfect?200:edge?60:0);if(guide)pts=Math.round(pts/2);
-      score+=pts;scoreParts.rings+=pts;chime(740,0.3);setTimeout(()=>chime(990,0.35),110);
+      score+=pts;scoreParts.rings+=pts;{const nr=RINGS[ringIdx];const rp=nr?panOf(nr.x,nr.z):0;
+      chime(740,0.3,'sine',rp);setTimeout(()=>chime(990,0.35,'sine',rp),110);}
       if(perfect)setTimeout(()=>chime(1320,0.45),220);
       popup((perfect?'PERFECT CENTRE ':edge?'EDGE THREAD ':'')+'+'+pts+(combo>1?'  COMBO x'+combo:''),W/2,H*0.30,perfect?'#8dffb0':'#ffe97a');
       say(ringIdx>=RINGS.length?'All 18 rings! G = landing assist to the nearest strip — or hold ↓ + S, flare ↑.':
@@ -440,7 +472,7 @@ function drawSky(){
   const ph=P.hdg*0.012;
   const curtain=(base,amp,gradKey,stops,foldA,edgeCol,edgeW,foldN)=>{
     const botY=i=>H*(base+amp*Math.sin(i*0.30+simT*0.32+ph)+amp*0.55*Math.sin(i*0.83-simT*0.21+ph*1.7)
-                     +amp*0.16*Math.sin(i*1.9+simT*0.5));
+                     +amp*0.07*Math.sin(i*1.9+simT*0.5));
     ctx.beginPath();ctx.moveTo(-20,-4);ctx.lineTo(W+20,-4);
     for(let i=48;i>=0;i--)ctx.lineTo(i/48*W,botY(i));
     ctx.closePath();
@@ -458,6 +490,17 @@ function drawSky(){
       ctx.lineTo(x+W/foldN+1+slant,H*0.34);ctx.lineTo(x+slant,H*0.34);ctx.closePath();ctx.fill();
     }
     ctx.restore();
+    /* ray streaks hanging below the border, brightest where folds peak */
+    for(let i=0;i<=48;i+=2){
+      const x=i/48*W,y=botY(i);
+      const fold=0.5+0.5*Math.sin(i*0.675+simT*0.45+ph*2.2);
+      const len=H*0.05*(0.35+fold);
+      const rg=ctx.createLinearGradient(0,y,0,y+len);
+      rg.addColorStop(0,'rgba(150,255,210,'+(0.10*fold).toFixed(3)+')');
+      rg.addColorStop(1,'rgba(120,255,195,0)');
+      ctx.fillStyle=rg;ctx.beginPath();
+      ctx.moveTo(x-5,y);ctx.lineTo(x+5,y);ctx.lineTo(x,y+len);ctx.closePath();ctx.fill();
+    }
     /* bright lower border: wide soft glow pass + thin hot core, no shadowBlur */
     for(const [wdt,col] of [[edgeW*4.5,edgeCol[0]],[edgeW,edgeCol[1]]]){
       ctx.beginPath();
@@ -483,18 +526,28 @@ function drawSky(){
   curtain(0.185,0.042,'aurMain',[[0,'rgba(120,80,255,0)'],[0.30,'rgba(70,200,220,0.07)'],
     [0.62,'rgba(64,255,170,0.20)'],[0.90,'rgba(120,255,195,0.42)'],[1,'rgba(215,255,235,0.62)']],0.16,
     ['rgba(80,255,180,0.16)','rgba(200,255,228,0.85)'],2.4,48);
+  /* pink fringe kissing the main curtain's lower edge (real aurora physics) */
+  ctx.beginPath();
+  for(let i=0;i<=48;i++){const x=i/48*W;
+    const y=H*(0.185+0.042*Math.sin(i*0.30+simT*0.32+ph)+0.042*0.55*Math.sin(i*0.83-simT*0.21+ph*1.7)
+               +0.042*0.07*Math.sin(i*1.9+simT*0.5))+4;
+    if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);}
+  ctx.strokeStyle='rgba(255,130,205,0.20)';ctx.lineWidth=3.4;ctx.lineJoin='round';ctx.stroke();
     ctx=realCtx;
   }
   ctx.drawImage(drawSky._spr,0,0);
-  /* moon */
-  const mx=W*0.86,my=H*0.14;
-  const mg=cachedGrad('moon'+W+'x'+H,()=>{const gr=ctx.createRadialGradient(mx,my,4,mx,my,64);
+  /* moon fixed at azimuth 95 (east, where dawn will break): it parallaxes
+     with heading like a real sky object instead of gluing to the screen */
+  const moonRel=angDiff(95,P.hdg),mx=W/2+moonRel/75*(W/2),my=H*0.14;
+  drawSky._moonX=Math.abs(moonRel)<78?mx:-9999;
+  const mg=cachedGrad('moon'+W+'x'+H+'_'+Math.round(mx/48),()=>{const gr=ctx.createRadialGradient(mx,my,4,mx,my,64);
   gr.addColorStop(0,'rgba(240,248,255,0.95)');gr.addColorStop(0.28,'rgba(210,230,255,0.55)');
   gr.addColorStop(1,'rgba(210,230,255,0)');return gr;});
+  if(drawSky._moonX>-9000){
   ctx.fillStyle=mg;ctx.beginPath();ctx.arc(mx,my,64,0,6.283);ctx.fill();
   ctx.fillStyle='#eef5ff';ctx.beginPath();ctx.arc(mx,my,17,0,6.283);ctx.fill();
   ctx.fillStyle='rgba(170,195,225,0.7)';
-  ctx.beginPath();ctx.arc(mx-6,my-4,4,0,6.283);ctx.arc(mx+7,my+6,3,0,6.283);ctx.fill();
+  ctx.beginPath();ctx.arc(mx-6,my-4,4,0,6.283);ctx.arc(mx+7,my+6,3,0,6.283);ctx.fill();}
   /* drifting cloud veils, parallax against the heading */
   for(const c of clouds){
     const cx=((c.x*W+simT*c.sp-P.hdg*2.2)%(W+360)+(W+360))%(W+360)-180,cy=c.y*H;
@@ -527,33 +580,60 @@ function drawSea(){
   gr.addColorStop(0,'#0b3d5c');gr.addColorStop(0.35,'#072c47');gr.addColorStop(1,'#03182c');return gr;});
   ctx.fillStyle=g;ctx.fillRect(0,Math.max(0,hy),W,H);
   /* swell grid, projected so the sea has depth and speed */
-  ctx.strokeStyle='rgba(120,210,240,0.06)';ctx.lineWidth=1.4;
-  const step=420, R=3000;
+  ctx.strokeStyle='rgba(120,210,240,0.038)';ctx.lineWidth=1.3;
+  const step=520, R=3200;
   const gx=Math.round(cam.x/step)*step,gz=Math.round(cam.z/step)*step;
-  for(let i=-7;i<=7;i++){
+  for(let i=-6;i<=6;i++){
     let prev=null;ctx.beginPath();
-    for(let j=-7;j<=7;j++){const p=proj(gx+i*step,0,gz+j*step);
+    for(let j=-6;j<=6;j++){const p=proj(gx+i*step,0,gz+j*step);
       if(p&&p.f<R){if(prev)ctx.lineTo(p.x,p.y);else ctx.moveTo(p.x,p.y);prev=p;}else prev=null;}
     ctx.stroke();
     prev=null;ctx.beginPath();
-    for(let j=-7;j<=7;j++){const p=proj(gx+j*step,0,gz+i*step);
+    for(let j=-6;j<=6;j++){const p=proj(gx+j*step,0,gz+i*step);
       if(p&&p.f<R){if(prev)ctx.lineTo(p.x,p.y);else ctx.moveTo(p.x,p.y);prev=p;}else prev=null;}
     ctx.stroke();
   }
-  /* aurora reflection: green-violet shimmer bands on the swell */
-  for(let i=0;i<26;i++){
+  /* world-anchored wave sparkle: jittered sea points that twinkle and
+     stream past with real parallax (3 alpha buckets, one fillStyle each) */
+  {const ss=360,sgx=Math.round(cam.x/ss)*ss,sgz=Math.round(cam.z/ss)*ss;
+   for(let b=0;b<3;b++){
+     ctx.fillStyle='rgba(170,230,255,'+(0.10+b*0.13)+')';
+     for(let i=-6;i<=6;i++)for(let j=-6;j<=6;j++){
+       if(((i*7+j*13)%3+3)%3!==b)continue;
+       const hx=Math.sin((sgx+i*ss)*0.37+(sgz+j*ss)*0.91)*140;
+       const hz=Math.cos((sgx+i*ss)*0.53-(sgz+j*ss)*0.29)*140;
+       if(Math.sin(simT*2.6+(i*31+j*17))<0.1)continue;
+       const p=proj(sgx+i*ss+hx,0,sgz+j*ss+hz);
+       if(!p||p.f>2600)continue;
+       const wdt2=clamp(26*p.s,2,30);
+       ctx.fillRect(p.x-wdt2/2,p.y,wdt2,1.8);
+     }
+   }}
+  /* aurora reflection under the northern sky, fading as you turn away */
+  const aurRel=angDiff(0,P.hdg),aurFade=clamp(1-Math.abs(aurRel)/85,0,1);
+  for(let i=0;i<26&&aurFade>0.02;i++){
     const t=i/26,y=hy+6+t*(H-hy-10),wdt=40+t*340;
-    const x=W*0.42+Math.sin(simT*0.9+i*1.9)*(10+t*70);
-    ctx.fillStyle=i%3?'rgba(64,255,170,'+(0.10*(1-t)+0.02).toFixed(3)+')'
-                     :'rgba(190,120,255,'+(0.08*(1-t)+0.015).toFixed(3)+')';
+    const x=W/2+aurRel/75*(W/2)+Math.sin(simT*0.9+i*1.9)*(10+t*70);
+    ctx.fillStyle=i%3?'rgba(64,255,170,'+((0.10*(1-t)+0.02)*aurFade).toFixed(3)+')'
+                     :'rgba(190,120,255,'+((0.08*(1-t)+0.015)*aurFade).toFixed(3)+')';
     ctx.fillRect(x-wdt/2,y,wdt*0.45,1.6);ctx.fillRect(x+wdt*0.08,y,wdt*0.3,1.6);
   }
-  /* moon glitter path */
-  ctx.fillStyle='rgba(200,235,255,0.13)';
-  for(let i=0;i<32;i++){
-    const t=i/32, y=hy+8+t*(H-hy-14), wdt=6+t*90;
-    const x=W*0.86+Math.sin(simT*1.7+i*2.4)*(4+t*26);
-    ctx.fillRect(x-wdt/2,y,wdt,2);
+  /* moon glitter path under the moon's true azimuth */
+  if(drawSky._moonX>-9000){
+    ctx.fillStyle='rgba(200,235,255,0.13)';
+    for(let i=0;i<32;i++){
+      const t=i/32, y=hy+8+t*(H-hy-14), wdt=6+t*90;
+      const x=drawSky._moonX+Math.sin(simT*1.7+i*2.4)*(4+t*26);
+      ctx.fillRect(x-wdt/2,y,wdt,2);
+    }
+  }
+  /* low mist banks drifting over the water between islands */
+  for(const m of mistPatches){
+    const mx2=m.x+Math.sin(simT*0.02+m.z)*120;
+    const p=proj(mx2,26,m.z);if(!p||p.f>3600)continue;
+    const rw3=m.r*p.s;if(rw3<24)continue;
+    ctx.fillStyle='rgba(175,220,245,'+(m.a*clamp(1-p.f/3600,0,1)).toFixed(3)+')';
+    ctx.beginPath();ctx.ellipse(p.x,p.y,rw3,rw3*0.13,0,0,6.283);ctx.fill();
   }
 }
 function islandRing(s,frac,hFrac,seg){
@@ -633,16 +713,23 @@ function drawIslands(){
     if(s.light)drawLighthouse(s);
   }
   /* pine silhouettes and village lights near the camera */
-  ctx.fillStyle='#06231f';
+  ctx.fillStyle='#06231f';ctx.beginPath();
   for(const t of pines){const dx=t.x-cam.x,dz=t.z-cam.z;if(dx*dx+dz*dz>2400*2400)continue;
     const p=proj(t.x,t.y,t.z);if(!p||p.f>2400)continue;
     const hgt=t.h*p.s;if(hgt<3)continue;
-    ctx.beginPath();ctx.moveTo(p.x,p.y-hgt);ctx.lineTo(p.x-hgt*0.22,p.y);ctx.lineTo(p.x+hgt*0.22,p.y);ctx.closePath();ctx.fill();
+    /* two-tier pine silhouette, all batched into one path/fill */
+    ctx.moveTo(p.x,p.y-hgt);ctx.lineTo(p.x-hgt*0.20,p.y-hgt*0.38);ctx.lineTo(p.x+hgt*0.20,p.y-hgt*0.38);ctx.closePath();
+    ctx.moveTo(p.x,p.y-hgt*0.62);ctx.lineTo(p.x-hgt*0.30,p.y);ctx.lineTo(p.x+hgt*0.30,p.y);ctx.closePath();
   }
-  for(const t of townLights){const dx=t.x-cam.x,dz=t.z-cam.z;if(dx*dx+dz*dz>3200*3200)continue;
-    const p=proj(t.x,t.y+6,t.z);if(!p||p.f>3200)continue;
-    const r=clamp(2.6*p.s,1,4);
-    ctx.fillStyle='rgba(255,196,96,0.9)';ctx.beginPath();ctx.arc(p.x,p.y,r,0,6.283);ctx.fill();
+  ctx.fill();
+  /* village lights: warm halo pass + bright core, batched rects not arcs */
+  for(const pass of[0,1]){
+    ctx.fillStyle=pass?'rgba(255,214,130,0.95)':'rgba(255,180,80,0.16)';
+    for(const t of townLights){const dx=t.x-cam.x,dz=t.z-cam.z;if(dx*dx+dz*dz>3200*3200)continue;
+      const p=proj(t.x,t.y+6,t.z);if(!p||p.f>3200)continue;
+      const r=clamp(2.6*p.s,1,4)*(pass?1:3.4);
+      ctx.fillRect(p.x-r,p.y-r,r*2,r*2);
+    }
   }
   /* village houses with lit windows and snow-dusted roofs, near camera */
   for(const hs of houses){
@@ -829,7 +916,7 @@ function drawPlane(){
       ctx.lineTo(cx-150*S,H);ctx.lineTo(cx+150*S,H);ctx.lineTo(cx+14*S,cy-40*S);
       ctx.closePath();ctx.fill();}
     /* wind streaks: speed and dive become visible, not just numeric */
-    if(P.spd>58){const n=Math.min(26,Math.floor((P.spd-52)*0.8));
+    if(P.spd>58&&!REDUCED){const n=Math.min(26,Math.floor((P.spd-52)*0.8));
       ctx.strokeStyle='rgba(215,240,255,'+clamp((P.spd-58)/160,0.08,0.34).toFixed(3)+')';
       ctx.lineWidth=2;
       for(let i=0;i<n;i++){const a=(i*2.399+Math.floor(simT*9)*1.7)%6.283;
@@ -842,7 +929,7 @@ function drawPlane(){
   ctx.translate(0,Math.sin(simT*2.1)*3*S);
   if(camMode==='cockpit'){drawCockpit(S);ctx.restore();return;}
   /* shadow of effort: exhaust glow */
-  ctx.fillStyle='rgba(255,170,80,'+(0.10+P.thr*0.16).toFixed(2)+')';
+  ctx.fillStyle='rgba(255,170,80,'+(0.10+P.thr*0.16+Math.sin(simT*47)*0.03).toFixed(3)+')';
   ctx.beginPath();ctx.ellipse(0,26*S,86*S,20*S,0,0,6.283);ctx.fill();
   /* main wing with dihedral, behind the fuselage */
   const Sk=Math.round(S*20);
@@ -956,6 +1043,13 @@ function drawPlane(){
     ctx.fillStyle=glow+(blink?0.30:0.12)+')';
     ctx.beginPath();ctx.arc(nx*S,-4*S,(blink?15:10)*S,0,6.283);ctx.fill();
     ctx.fillStyle=col;ctx.beginPath();ctx.arc(nx*S,-4*S,5*S,0,6.283);ctx.fill();
+  }
+  /* white tail strobe: real double-flash pattern */
+  const stPh=simT%1.4;
+  if(stPh<0.06||(stPh>0.14&&stPh<0.20)){
+    ctx.fillStyle='rgba(255,255,255,0.35)';
+    ctx.beginPath();ctx.arc(0,66*S,15*S,0,6.283);ctx.fill();
+    ctx.fillStyle='#ffffff';ctx.beginPath();ctx.arc(0,66*S,4.4*S,0,6.283);ctx.fill();
   }
   ctx.restore();
 }
@@ -1174,7 +1268,7 @@ function drawOverlays(){
     ctx.font='800 '+(19*S)+'px system-ui,sans-serif';ctx.fillStyle='#ffffff';
     ctx.fillText('Arrows pitch/roll · W/S throttle · SPACE drop cargo',W/2,y+226*S);
     ctx.font='700 '+(17*S)+'px system-ui,sans-serif';ctx.fillStyle='#a8e6ff';
-    ctx.fillText('G guide + landing assist · C camera · P pause · touch drag, 2-tap drop',W/2,y+252*S);
+    ctx.fillText('G guide · C camera · P pause · V sound · touch drag, 2-tap drop',W/2,y+252*S);
     if(bestScore>0){ctx.font='800 '+(17*S)+'px system-ui,sans-serif';ctx.fillStyle='#ffe97a';
       ctx.fillText('★ BEST SCORE '+bestScore,W/2,y+278*S);}
     ctx.font='900 '+(24*S)+'px system-ui,sans-serif';
@@ -1220,7 +1314,7 @@ function drawOverlays(){
 }
 function render(){
   ctx.save();
-  if(shake>0&&mode==='fly')ctx.translate((rng()-0.5)*10*shake,(rng()-0.5)*8*shake);
+  if(shake>0&&mode==='fly'&&!REDUCED)ctx.translate((rng()-0.5)*10*shake,(rng()-0.5)*8*shake);
   setupCam();
   drawSky();drawSea();drawIslands();drawRunways();drawDrops();drawStorms();drawRings();drawParcels();drawPuffs();
   drawPlane();
@@ -1299,14 +1393,15 @@ if(new URLSearchParams(location.search).get('audiotest')){
   function level(){if(!analyser)return{rms:0,peak:0};analyser.getFloatTimeDomainData(buf);
     let sum=0,pk=0;for(const v of buf){sum+=v*v;pk=Math.max(pk,Math.abs(v));}
     return{rms:+Math.sqrt(sum/buf.length).toFixed(4),peak:+pk.toFixed(4)};}
-  const hush=()=>{if(engGain)engGain.gain.value=0;if(windGain)windGain.gain.value=0;};
+  const hush=()=>{if(engGain)engGain.gain.value=0;if(windGain)windGain.gain.value=0;if(padGain)padGain.gain.value=0;};
   const phases=[
     ['engine+wind cruise',()=>{P.thr=0.85;P.spd=72;for(let i=0;i<20;i++)step(1/30);}],
     ['ring chime',()=>{hush();chime(740,0.3);}],
     ['cargo whistle',()=>{hush();dropCargo();}],
     ['stall beep',()=>{hush();chime(1180,0.13,'square');}],
     ['thunder',()=>{hush();thunder();}],
-    ['win arpeggio',()=>{hush();[523,659,784,1047].forEach((f,i)=>setTimeout(()=>chime(f,0.55),i*150));}]
+    ['win arpeggio',()=>{hush();[523,659,784,1047].forEach((f,i)=>setTimeout(()=>chime(f,0.55),i*150));}],
+    ['aurora pad+bell',()=>{hush();if(padGain)padGain.gain.value=0.05;chime(659.25,1.6,'sine',0.6,0.045);}]
   ];
   let pi=0;
   (function next(){

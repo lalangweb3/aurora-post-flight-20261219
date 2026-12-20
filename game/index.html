@@ -205,23 +205,65 @@ function step(dt){
   if(keys.ArrowLeft||keys.KeyA)rollIn-=1; if(keys.ArrowRight||keys.KeyD)rollIn+=1;
   if(mouseSteer&&performance.now()-mouseSteerT<2500&&Math.abs(mouseSteer.x)+Math.abs(mouseSteer.y)>0.18){
     rollIn+=clamp(mouseSteer.x*1.4,-1,1);pitchIn+=clamp(-mouseSteer.y*1.2,-1,1);}
-  if(guide&&ringIdx<RINGS.length&&!rollIn&&!pitchIn){
-    /* guide assist: fly the approach line through the ring (aim beyond it),
-       and if the ring slips behind, swing back to a re-approach gate first */
-    const r=RINGS[ringIdx],pr=ringIdx>0?RINGS[ringIdx-1]:{x:-650,y:235,z:-420};
-    let nx=r.x-pr.x,nz=r.z-pr.z;const nl=Math.hypot(nx,nz)||1;nx/=nl;nz/=nl;
-    const along=(P.x-r.x)*nx+(P.z-r.z)*nz;
-    let tx=r.x+nx*260,tz=r.z+nz*260;
-    if(along>60){tx=r.x-nx*520;tz=r.z-nz*520;}
-    const bearing=(Math.atan2(tx-P.x,tz-P.z)/D2R+360)%360;
-    rollIn+=clamp(angDiff(bearing,P.hdg)/30,-1,1);
-    pitchIn+=clamp((r.y-P.y)/70,-0.85,0.85);
+  let guideSpeed=66;
+  if(guide&&!rollIn&&!pitchIn){
+    if(ringIdx<RINGS.length){
+      /* guide assist: fly the approach line through the ring (aim beyond it),
+         and if the ring slips behind, swing back to a re-approach gate first */
+      const r=RINGS[ringIdx],pr=ringIdx>0?RINGS[ringIdx-1]:{x:-650,y:235,z:-420};
+      let nx=r.x-pr.x,nz=r.z-pr.z;const nl=Math.hypot(nx,nz)||1;nx/=nl;nz/=nl;
+      const along=(P.x-r.x)*nx+(P.z-r.z)*nz;
+      let tx=r.x+nx*260,tz=r.z+nz*260;
+      if(along>60){tx=r.x-nx*520;tz=r.z-nz*520;}
+      const bearing=(Math.atan2(tx-P.x,tz-P.z)/D2R+360)%360;
+      rollIn+=clamp(angDiff(bearing,P.hdg)/30,-1,1);
+      pitchIn+=clamp((r.y-P.y)/70,-0.85,0.85);
+    }else{
+      /* landing assist: after the last ring the guide does not abandon you at
+         altitude — it intercepts the nearest strip's centreline, flies a
+         gentle glide down to the touchdown point and slows to landing speed.
+         Any manual pitch/roll input overrides it instantly (see condition). */
+      let best=null;
+      for(const rw of RUNWAYS)for(const hd of[rw.hdg,rw.hdg+180]){
+        const ra=hd*D2R,dx=P.x-rw.x,dz=P.z-rw.z;
+        const along=dx*Math.sin(ra)+dz*Math.cos(ra),across=dx*Math.cos(ra)-dz*Math.sin(ra);
+        const cost=Math.abs(across)+Math.max(0,along+400)*0.7+Math.abs(angDiff(P.hdg,hd))*4+Math.hypot(dx,dz)*0.15;
+        if(!best||cost<best.cost)best={rw:rw,hd:hd,along:along,across:across,cost:cost};
+      }
+      const rw=best.rw,ra=best.hd*D2R,sx=Math.sin(ra),sz=Math.cos(ra);
+      const gnd=terrainH(rw.x,rw.z);
+      const touchX=rw.x-sx*60,touchZ=rw.z-sz*60;
+      const distTouch=Math.hypot(touchX-P.x,touchZ-P.z);
+      let tx,tz,altDes;
+      if(best.along>rw.len/2+60&&P.y>gnd+24){
+        /* overshot the strip still airborne: go around to the approach gate */
+        tx=rw.x-sx*(rw.len/2+950);tz=rw.z-sz*(rw.len/2+950);altDes=gnd+160;guideSpeed=52;
+      }else{
+        /* aim at a lookahead point on the extended centreline, so the turn
+           onto final is gradual; past the touchdown point keep aiming ahead */
+        const la=best.along>-80?best.along+350:clamp(best.along+450,-1150,-80);
+        tx=rw.x+sx*la;tz=rw.z+sz*la;
+        /* aim below the strip's peak: runways sit on island tops, so a glide
+           ending exactly at peak height sails over the narrow touchdown zone */
+        altDes=gnd-14+clamp((distTouch-180)*0.16,0,225);
+        guideSpeed=clamp(34+distTouch/55,34,56);
+      }
+      const bearing=(Math.atan2(tx-P.x,tz-P.z)/D2R+360)%360;
+      rollIn+=clamp(angDiff(bearing,P.hdg)/25,-1,1);
+      /* PD on vertical speed: descend at most 6.5 m/s, flare into the strip */
+      const vsDes=clamp((altDes-P.y)*0.25,-6.5,distTouch<250?0:4);
+      const pitchDes=Math.asin(clamp(vsDes/Math.max(20,P.spd),-0.35,0.25))/D2R;
+      pitchIn+=clamp((pitchDes-P.pitch)/8,-0.9,0.9);
+    }
   }
   lastPitchIn=pitchIn;lastRollIn=rollIn;
   if(comboT>0){comboT-=dt;if(comboT<=0)combo=0;}
   for(const p of popups){p.t+=dt;p.y-=34*dt;}
   popups=popups.filter(p=>p.t<1.6);
-  if(guide&&ringIdx<RINGS.length&&!keys.KeyW&&!keys.KeyS)P.thr=clamp(P.thr+clamp((66-P.spd)/40,-1,1)*dt*0.5,0.25,1);
+  if(guide&&!keys.KeyW&&!keys.KeyS){
+    const landing=ringIdx>=RINGS.length;
+    P.thr=clamp(P.thr+clamp((guideSpeed-P.spd)/(landing?25:40),-1,1)*dt*(landing?0.9:0.5),landing?0:0.25,1);
+  }
   if(keys.KeyW||keys.ShiftLeft||keys.ShiftRight)P.thr=clamp(P.thr+dt*0.55,0,1);
   if(keys.KeyS||keys.ControlLeft||keys.ControlRight)P.thr=clamp(P.thr-dt*0.55,0,1);
   P.pitch=clamp(P.pitch+pitchIn*34*dt*(pitchIn>0&&P.y>520?Math.max(0.08,1-(P.y-520)/180):1),-26,26);
@@ -280,7 +322,7 @@ function step(dt){
       score+=pts;scoreParts.rings+=pts;chime(740,0.3);setTimeout(()=>chime(990,0.35),110);
       if(perfect)setTimeout(()=>chime(1320,0.45),220);
       popup((perfect?'PERFECT CENTRE ':edge?'EDGE THREAD ':'')+'+'+pts+(combo>1?'  COMBO x'+combo:''),W/2,H*0.30,perfect?'#8dffb0':'#ffe97a');
-      say(ringIdx>=RINGS.length?'All 18 rings threaded! Land on any of the 3 lit runways.':
+      say(ringIdx>=RINGS.length?'All 18 rings! G = landing assist to the nearest strip — or hold ↓ + S, flare ↑.':
           'Ring '+ringIdx+' of 18 — +'+pts+(perfect?' (dead centre!)':'')+'. Next ring ahead.');
     }
   }
@@ -963,17 +1005,27 @@ function drawHUD(){
       const dt2='▼ STEEP DIVE '+Math.abs(P.vs).toFixed(0)+' m/s — ease ↑ to flare';
       ctx.strokeText(dt2,W/2,H*0.585);ctx.fillStyle='#ffb84e';ctx.fillText(dt2,W/2,H*0.585);}
   }
-  if(ringIdx<RINGS.length&&mode==='fly'){
-    const r=RINGS[ringIdx],dist=Math.hypot(r.x-P.x,r.z-P.z);
-    const bearing=(Math.atan2(r.x-P.x,r.z-P.z)/D2R+360)%360;
+  if(mode==='fly'){
+    /* guidance arrow: next ring, then the nearest lit strip for landing */
+    let gx,gz,gcol,glabel;
+    if(ringIdx<RINGS.length){const r=RINGS[ringIdx];gx=r.x;gz=r.z;gcol='#ffd23e';
+      const d0=Math.hypot(gx-P.x,gz-P.z);glabel=d0>650?Math.round(d0)+' m':'';}
+    else{let bd=1e18;for(const rw of RUNWAYS){const d0=Math.hypot(rw.x-P.x,rw.z-P.z);
+        if(d0<bd){bd=d0;gx=rw.x;gz=rw.z;}}
+      gcol='#8dffb0';glabel='LAND '+Math.round(bd)+' m';}
+    const dist=Math.hypot(gx-P.x,gz-P.z);
+    const bearing=(Math.atan2(gx-P.x,gz-P.z)/D2R+360)%360;
     const rel=angDiff(bearing,P.hdg)*D2R;
     const ax=W/2+Math.sin(rel)*86*S,ay=H*0.46-Math.cos(rel)*64*S;
     ctx.save();ctx.translate(ax,ay);ctx.rotate(rel);
-    ctx.fillStyle='#ffd23e';ctx.shadowColor='#ffb700';ctx.shadowBlur=12;
+    ctx.fillStyle=gcol;ctx.shadowColor='#ffb700';ctx.shadowBlur=12;
     ctx.beginPath();ctx.moveTo(0,-17*S);ctx.lineTo(11*S,10*S);ctx.lineTo(0,4*S);ctx.lineTo(-11*S,10*S);
     ctx.closePath();ctx.fill();ctx.restore();ctx.shadowBlur=0;
     ctx.font='800 '+(17*S)+'px system-ui,sans-serif';ctx.textAlign='center';ctx.fillStyle='#ffe97a';
-    if(dist>650)ctx.fillText(Math.round(dist)+' m',ax,ay+34*S);
+    if(glabel)ctx.fillText(glabel,ax,ay+34*S);
+    if(ringIdx>=RINGS.length&&!guide){
+      ctx.font='800 '+(16*S)+'px system-ui,sans-serif';ctx.fillStyle='#a8e6ff';
+      ctx.fillText('hold ↓ descend · S slow · ↑ flare — or G landing assist',W/2,H*0.645);}
   }
   /* warnings + message line */
   if(mode==='fly'&&P.spd<27){
@@ -1002,7 +1054,7 @@ function drawHUD(){
   }
   if(guide&&mode==='fly'){
     ctx.font='800 '+(15*S)+'px system-ui,sans-serif';ctx.textAlign='center';ctx.fillStyle='#8dffb0';
-    ctx.fillText('✦ GUIDE ASSIST ON (G)',W/2,(W<H?196:72)*S);
+    ctx.fillText(ringIdx>=RINGS.length?'✦ GUIDE: LANDING ASSIST (G)':'✦ GUIDE ASSIST ON (G)',W/2,(W<H?196:72)*S);
   }
   for(const p of popups){
     ctx.font='900 '+(26*S)+'px system-ui,sans-serif';ctx.textAlign='center';
@@ -1034,7 +1086,7 @@ function drawOverlays(){
     ctx.font='800 '+(19*S)+'px system-ui,sans-serif';ctx.fillStyle='#ffffff';
     ctx.fillText('Arrows pitch/roll · W/S throttle · SPACE drop cargo',W/2,y+226*S);
     ctx.font='700 '+(17*S)+'px system-ui,sans-serif';ctx.fillStyle='#a8e6ff';
-    ctx.fillText('G guide assist · C camera · P pause · touch drag + double-tap drop',W/2,y+252*S);
+    ctx.fillText('G guide + landing assist · C camera · P pause · touch drag, 2-tap drop',W/2,y+252*S);
     if(bestScore>0){ctx.font='800 '+(17*S)+'px system-ui,sans-serif';ctx.fillStyle='#ffe97a';
       ctx.fillText('★ BEST SCORE '+bestScore,W/2,y+278*S);}
     ctx.font='900 '+(24*S)+'px system-ui,sans-serif';
@@ -1099,11 +1151,15 @@ function render(){
    writes JSON results into the DOM (used by QA, never shown in normal play) */
 if(new URLSearchParams(location.search).get('test')){
   const out={};
-  /* 1. guide-assist autopilot must be able to thread all 18 rings before dawn */
+  /* 1. guide-assist autopilot must thread all 18 rings AND land before dawn:
+     the landing assist flies the approach, glide and touchdown by itself */
   reset();mode='fly';guide=true;
-  let steps=0;
-  while(mode==='fly'&&ringIdx<RINGS.length&&steps<360*30){step(1/30);steps++;}
-  out.autopilot={rings:ringIdx,seconds:+(steps/30).toFixed(1),mode:mode,
+  let steps=0,ringSteps=0,approachAlt=null;
+  while(mode==='fly'&&steps<360*30){step(1/30);steps++;
+    if(ringIdx>=RINGS.length&&!ringSteps)ringSteps=steps;
+    if(ringSteps&&approachAlt===null&&steps-ringSteps>=30*10)approachAlt=Math.round(P.y);}
+  out.autopilot={rings:ringIdx,ringSeconds:+(ringSteps/30).toFixed(1),
+    seconds:+(steps/30).toFixed(1),mode:mode,won:won,approachAlt:approachAlt,
     fuel:+fuel.toFixed(1),score:score,end:endReason||'rings complete'};
   /* 2. cargo drop scores on a target */
   reset();mode='fly';guide=false;
@@ -1120,12 +1176,28 @@ if(new URLSearchParams(location.search).get('test')){
   P={x:rw.x,z:rw.z,y:terrainH(rw.x,rw.z)+3,hdg:rw.hdg,pitch:-4,roll:0,spd:30,thr:0.2,vs:-2};
   step(1/30);
   out.win={mode:mode,won:won,score:score};
-  /* 5. dawn timeout loses */
+  /* 5. manual landing with held keys only (guide OFF): hold ↓ to descend,
+     S to slow, ↑ to flare — the exact inputs the HUD cue teaches */
+  reset();mode='fly';guide=false;ringIdx=18;for(const r of RINGS)r.done=true;
+  {const rw2=RUNWAYS[2],ra2=rw2.hdg*D2R,g2=terrainH(rw2.x,rw2.z);
+   P={x:rw2.x-Math.sin(ra2)*900,z:rw2.z-Math.cos(ra2)*900,y:g2+150,hdg:rw2.hdg,
+      pitch:0,roll:0,spd:44,thr:0.42,vs:0};
+   let mSteps=0;
+   while(mode==='fly'&&mSteps<90*30){
+     const distC=Math.hypot(rw2.x-P.x,rw2.z-P.z);
+     const desPitch=clamp(Math.atan2(g2-12-P.y,Math.max(120,distC))/D2R,-16,-4);
+     keys.ArrowDown=P.pitch>desPitch+1;keys.ArrowUp=P.pitch<desPitch-1.5;
+     keys.KeyS=P.spd>38;keys.KeyW=P.spd<33;
+     step(1/30);mSteps++;}
+   keys.ArrowDown=keys.ArrowUp=keys.KeyS=keys.KeyW=false;
+   out.manualLanding={won:won,mode:mode,seconds:+(mSteps/30).toFixed(1),
+     spd:+P.spd.toFixed(1),vs:+P.vs.toFixed(1),end:endReason};}
+  /* 6. dawn timeout loses */
   reset();mode='fly';timer=0.01;step(1/30);
   out.timeout={mode:mode,won:won};
   reset();mode='fly';const t0=performance.now();for(let i=0;i<240;i++){step(1/60);render();}
   out.perf={msPerFrame:+((performance.now()-t0)/240).toFixed(2),canvas:W+'x'+H};
-  out.pass=out.autopilot.rings===18&&out.drop.hit&&out.win.won&&out.timeout.mode==='over'&&!out.timeout.won;
+  out.pass=out.autopilot.rings===18&&out.autopilot.won&&out.manualLanding.won&&out.drop.hit&&out.win.won&&out.timeout.mode==='over'&&!out.timeout.won;
   document.title='AURORA-TEST '+(out.pass?'PASS':'FAIL');
   const pre=document.createElement('pre');pre.id='test-results';
   pre.textContent=JSON.stringify(out);document.body.appendChild(pre);
@@ -1173,13 +1245,12 @@ if(shot){
     P={x:1140,z:640,y:315,hdg:54,pitch:3,roll:-14,spd:63,thr:0.78,vs:3};
     combo=1;comboT=18;guide=true;popup('PERFECT CENTRE +450',640,144,'#8dffb0');
     say('Ring 1 of 18 — dead centre! Storm cell on the starboard bow!');
-  }else if(shot==='3'){ /* runway approach with a parcel under canopy */
-    mode='fly';simT=15.6;ringIdx=17;for(let i=0;i<17;i++)RINGS[i].done=true;
-    score=4850;cargoLeft=1;timer=DAWN-238;fuel=41;
+  }else if(shot==='3'){ /* landing assist on final approach to Far Post strip */
+    mode='fly';simT=15.6;ringIdx=18;for(const r of RINGS)r.done=true;
+    score=6850;cargoLeft=0;timer=DAWN-300;fuel=38;guide=true;
     DROPS[0].hit=true;DROPS[1].hit=true;DROPS[3].hit=true;
-    P={x:2720,z:-980,y:150,hdg:38,pitch:-4,roll:6,spd:44,thr:0.42,vs:-4};
-    parcels.push({x:2820,z:-880,y:118,vx:20,vz:26,vy:-9,landed:false});
-    say('Final ring ahead — Far Post strip lit beyond it. Parcel away!');
+    P={x:2961,z:-1358,y:175,hdg:20,pitch:-6,roll:4,spd:40,thr:0.36,vs:-4.2};
+    say('All 18 rings! Landing assist on final — Far Post strip ahead.');
   }else if(shot==='4'){ /* win debrief over the home island */
     mode='fly';simT=21.3;ringIdx=18;for(const r of RINGS)r.done=true;
     score=6900;cargoLeft=0;timer=96;fuel=34;scoreParts={rings:5200,cargo:1400,landing:300,bonus:0};

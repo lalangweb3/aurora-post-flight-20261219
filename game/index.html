@@ -98,12 +98,13 @@ const DAWN=360; /* seconds until dawn: the deadline */
 let mode='title'; /* title | fly | pause | over */
 let P, score, ringIdx, cargoLeft, parcels, timer, fuel, msg, msgT, shake, flash, won, endReason, elapsed;
 let combo=0,comboT=0,popups=[],puffs=[],guide=false,bestScore=0,stallBeepT=0;
+let scoreParts={rings:0,cargo:0,landing:0,bonus:0},stormTime=0,stormCell=null,stormPaid=new Set(),lastPitchIn=0,lastRollIn=0;
 try{bestScore=+localStorage.getItem('aurora-post-best')||0;}catch(e){}
 function popup(text,x,y,color){popups.push({text:text,x:x,y:y,color:color||'#ffe97a',t:0});}
 function reset(){
   P={x:-650,z:-420,y:235,hdg:55,pitch:2,roll:0,spd:52,thr:0.62,vs:0};
   score=0;ringIdx=0;cargoLeft=4;parcels=[];timer=DAWN;fuel=100;
-  combo=0;comboT=0;popups=[];puffs=[];
+  combo=0;comboT=0;popups=[];puffs=[];scoreParts={rings:0,cargo:0,landing:0,bonus:0};stormTime=0;stormCell=null;stormPaid=new Set();
   msg='Thread ring 1 of 18 — follow the gold ring (G = guide assist)';msgT=6;shake=0;flash=0;
   won=false;endReason='';elapsed=0;
   for(const r of RINGS)r.done=false;
@@ -145,11 +146,12 @@ cv.addEventListener('touchend',e=>{e.preventDefault();if(!e.touches.length)mouse
 addEventListener('blur',()=>{if(mode==='fly')mode='pause';});
 
 /* ---------------- audio: engine hum + chimes, built on first input ---------------- */
-let AC=null,master=null,engOsc=null,engGain=null,windGain=null,windFilter=null;
+let AC=null,master=null,engOsc=null,engGain=null,windGain=null,windFilter=null,analyser=null;
 function ensureAudio(){
   if(AC||typeof AudioContext==='undefined')return;
   try{
-    AC=new AudioContext();master=AC.createGain();master.gain.value=soundOn?0.5:0;master.connect(AC.destination);
+    AC=new AudioContext();master=AC.createGain();master.gain.value=soundOn?0.5:0;
+    analyser=AC.createAnalyser();analyser.fftSize=2048;master.connect(analyser);analyser.connect(AC.destination);
     engOsc=AC.createOscillator();engOsc.type='sawtooth';engOsc.frequency.value=70;
     const f=AC.createBiquadFilter();f.type='lowpass';f.frequency.value=420;
     engGain=AC.createGain();engGain.gain.value=0;
@@ -184,7 +186,7 @@ function dropCargo(){
 }
 function say(t){msg=t;msgT=4.5;}
 function finish(win,reason){mode='over';won=win;endReason=reason;
-  if(win){score+=Math.round(timer)*2+Math.round(fuel)*3;chime(660,0.5);setTimeout(()=>chime(880,0.6),180);}
+  if(win){const b=Math.round(timer)*2+Math.round(fuel)*3;score+=b;scoreParts.bonus+=b;chime(660,0.5);setTimeout(()=>chime(880,0.6),180);}
   else chime(140,0.8,'sawtooth');
   if(score>bestScore){bestScore=score;try{localStorage.setItem('aurora-post-best',String(bestScore));}catch(e){}}}
 
@@ -215,6 +217,7 @@ function step(dt){
     rollIn+=clamp(angDiff(bearing,P.hdg)/30,-1,1);
     pitchIn+=clamp((r.y-P.y)/70,-0.85,0.85);
   }
+  lastPitchIn=pitchIn;lastRollIn=rollIn;
   if(comboT>0){comboT-=dt;if(comboT<=0)combo=0;}
   for(const p of popups){p.t+=dt;p.y-=34*dt;}
   popups=popups.filter(p=>p.t<1.6);
@@ -230,7 +233,11 @@ function step(dt){
     shake=Math.min(1,shake+dt*2.2);
     P.roll+=Math.sin(simT*7.3)*26*dt;P.pitch+=Math.cos(simT*9.1)*15*dt;
     if(rng()<dt*0.55){flash=1;chime(90,0.35,'sawtooth');}
-  }else shake=Math.max(0,shake-dt*2);
+    stormTime+=dt;stormCell=storm;
+  }else{shake=Math.max(0,shake-dt*2);
+    if(stormCell&&stormTime>=3&&!stormPaid.has(stormCell)){stormPaid.add(stormCell);
+      score+=100;scoreParts.bonus+=100;popup('STORM RUNNER +100',W/2,H*0.36,'#c9d8ff');chime(520,0.3,'triangle');}
+    stormTime=0;stormCell=null;}
   /* flight model: thrust, drag, gravity on the slope, stall */
   const target=18+P.thr*62-(storm?9:0);
   P.spd+=(target-P.spd)*dt*0.55-Math.sin(P.pitch*D2R)*9.5*dt;
@@ -269,10 +276,10 @@ function step(dt){
     if(threaded){
       r.done=true;ringIdx++;
       combo=comboT>0?Math.min(5,combo+1):1;comboT=26;
-      const perfect=radial<12;let pts=250*combo+(perfect?200:0);if(guide)pts=Math.round(pts/2);
-      score+=pts;chime(740,0.3);setTimeout(()=>chime(990,0.35),110);
+      const perfect=radial<12,edge=radial>33;let pts=250*combo+(perfect?200:edge?60:0);if(guide)pts=Math.round(pts/2);
+      score+=pts;scoreParts.rings+=pts;chime(740,0.3);setTimeout(()=>chime(990,0.35),110);
       if(perfect)setTimeout(()=>chime(1320,0.45),220);
-      popup((perfect?'PERFECT CENTRE ':'')+'+'+pts+(combo>1?'  COMBO x'+combo:''),W/2,H*0.30,perfect?'#8dffb0':'#ffe97a');
+      popup((perfect?'PERFECT CENTRE ':edge?'EDGE THREAD ':'')+'+'+pts+(combo>1?'  COMBO x'+combo:''),W/2,H*0.30,perfect?'#8dffb0':'#ffe97a');
       say(ringIdx>=RINGS.length?'All 18 rings threaded! Land on any of the 3 lit runways.':
           'Ring '+ringIdx+' of 18 — +'+pts+(perfect?' (dead centre!)':'')+'. Next ring ahead.');
     }
@@ -287,7 +294,7 @@ function step(dt){
       c.y=Math.max(g,0)+1;c.landed=true;
       let best=null,bd=1e9;
       for(const d of DROPS){if(d.hit)continue;const dd=Math.hypot(c.x-d.x,c.z-d.z);if(dd<bd){bd=dd;best=d;}}
-      if(best&&bd<260){const pts=Math.round(600*(1-bd/260))+100;best.hit=true;best.score=pts;score+=pts;
+      if(best&&bd<260){const pts=Math.round(600*(1-bd/260))+100;best.hit=true;best.score=pts;score+=pts;scoreParts.cargo+=pts;
         popup('DELIVERED +'+pts,W/2,H*0.42,'#ffc38f');
         say('Delivered to '+best.name+' — '+Math.round(bd)+' m off, +'+pts);chime(880,0.4);}
       else say('Parcel lost in the dark ('+Math.round(bd)+' m from a drop zone)');
@@ -306,7 +313,7 @@ function step(dt){
       P.y=ground+3;
       if(ringIdx>=RINGS.length)finish(true,'Wheels down on '+onRunway.name+' before dawn. The night post is delivered.');
       else{const smooth=Math.abs(P.vs)<3.5&&P.spd<34,pts=smooth?300:150;
-        score+=pts;fuel=Math.min(100,fuel+45);
+        score+=pts;scoreParts.landing+=pts;fuel=Math.min(100,fuel+45);
         popup((smooth?'SILK TOUCHDOWN ':'TOUCHDOWN ')+'+'+pts+'  ·  REFUELLED',W/2,H*0.40,'#8dffb0');
         say('Touchdown on '+onRunway.name+' (+'+pts+'), tanks topped up. Throttle up (W) — rings remain.');
         P.thr=Math.max(P.thr,0.35);P.pitch=4;P.y=ground+9;}
@@ -320,15 +327,21 @@ function step(dt){
 
 /* ---------------- rendering: hand-rolled 3D projection ---------------- */
 let cam={x:0,y:0,z:0,fx:0,fy:0,fz:1,rx:1,rz:0,ux:0,uy:1,uz:0,focal:600};
+let camHdg=null,camPitch=0;
 function setupCam(){
-  const h=P.hdg*D2R, pc=(P.pitch*0.45-4)*D2R;
+  /* smoothed chase camera: heading/pitch lag behind the airframe so turns
+     and steep guide dives read as motion, not a snapped rotation */
+  if(camHdg===null){camHdg=P.hdg;camPitch=P.pitch;}
+  camHdg+=angDiff(P.hdg,camHdg)*0.16;
+  camPitch=lerp(camPitch,P.pitch,0.14);
+  const h=camHdg*D2R, pc=(camPitch*0.45-4)*D2R;
   const back=camMode==='chase'?42:2, up=camMode==='chase'?14:3;
-  cam.x=P.x-Math.sin(h)*back;cam.z=P.z-Math.cos(h)*back;cam.y=P.y+up;
+  cam.x=P.x-Math.sin(P.hdg*D2R)*back;cam.z=P.z-Math.cos(P.hdg*D2R)*back;cam.y=P.y+up;
   cam.fx=Math.sin(h)*Math.cos(pc);cam.fy=Math.sin(pc);cam.fz=Math.cos(h)*Math.cos(pc);
   cam.rx=Math.cos(h);cam.rz=-Math.sin(h);
   cam.ux=cam.rz*cam.fy;cam.uy=cam.fz*cam.rx-cam.fx*cam.rz;cam.uz=-cam.rx*cam.fy;
   const ul=Math.hypot(cam.ux,cam.uy,cam.uz)||1;cam.ux/=ul;cam.uy/=ul;cam.uz/=ul;
-  cam.focal=Math.min(H*1.18,W*1.9); /* portrait: widen horizontal FOV */
+  cam.focal=Math.min(H*1.18,W*1.9)*(1-clamp((P.spd-55)/220,0,0.16)); /* speed widens FOV; portrait widened too */
 }
 function proj(x,y,z){
   const dx=x-cam.x,dy=y-cam.y,dz=z-cam.z;
@@ -411,6 +424,17 @@ function drawSky(){
     ctx.beginPath();ctx.ellipse(cx,cy,c.w,c.w*0.16,0,0,6.283);ctx.fill();
     ctx.beginPath();ctx.ellipse(cx+c.w*0.3,cy-c.w*0.05,c.w*0.55,c.w*0.12,0,0,6.283);ctx.fill();
   }
+  /* far silhouette range on the horizon, parallax against heading */
+  ctx.fillStyle='rgba(10,34,56,0.85)';ctx.beginPath();ctx.moveTo(0,H*0.60);
+  for(let i=0;i<=24;i++){const x=i/24*W;
+    const y=H*0.60-(Math.sin(i*1.1+P.hdg*0.045)*0.5+Math.sin(i*0.46-P.hdg*0.02)*0.5+1)*H*0.045;
+    ctx.lineTo(x,y);}
+  ctx.lineTo(W,H*0.62);ctx.lineTo(0,H*0.62);ctx.closePath();ctx.fill();
+  if(drawSky._mh!==H){drawSky._mh=H;drawSky._mist=ctx.createLinearGradient(0,H*0.52,0,H*0.66);
+    drawSky._mist.addColorStop(0,'rgba(150,205,235,0)');
+    drawSky._mist.addColorStop(0.5,'rgba(150,205,235,0.13)');
+    drawSky._mist.addColorStop(1,'rgba(150,205,235,0)');}
+  ctx.fillStyle=drawSky._mist;ctx.fillRect(0,H*0.55,W,H*0.08);
   /* a shooting star every ~14 s */
   const shT=simT%14;
   if(shT<0.9){const sx=W*(0.15+shT*0.55),sy=H*(0.10+shT*0.16);
@@ -472,6 +496,7 @@ function drawIslands(){
   for(const {s,d} of sorted){
     if(d>4600)continue;
     const c=proj(s.x,s.h*0.4,s.z);if(!c&&d>s.r)continue;
+    if(d<2800)poly(islandRing(s,1.22,0.002,12),'rgba(2,12,24,0.45)'); /* contact shadow */
     poly(islandRing(s,1.13,0.005,18),'rgba(180,225,240,0.35)');      /* shore foam */
     poly(islandRing(s,1.06,0.01,18),'rgba(214,190,140,0.85)');        /* sand shore */
     /* faceted mountain: triangle bands between contour rings, alternating
@@ -489,6 +514,8 @@ function drawIslands(){
       }
     });
     poly(islandRing(s,0.17,0.97,12),s.snow?'#eef6ff':'#1d6b55');       /* snowcap / crown */
+    if(d>2200){const hz=clamp((d-2200)/2600,0,0.5);                    /* aerial perspective */
+      poly(islandRing(s,1.05,0.30,12),'rgba(96,150,190,'+hz.toFixed(3)+')');}
     if(s.light)drawLighthouse(s);
   }
   /* pine silhouettes and village lights near the camera */
@@ -618,6 +645,10 @@ function drawRings(){
     ctx.strokeStyle=isNext?'rgba(255,244,190,0.95)':'rgba(220,255,255,0.5)';
     ctx.lineWidth=clamp(2*c.s,1,3.4);
     ctx.beginPath();ctx.ellipse(c.x,c.y,rad*0.86*pulse,rad*0.79*pulse,0,0,6.283);ctx.stroke();
+    if(isNext){ctx.fillStyle='rgba(255,218,100,0.07)';
+      ctx.beginPath();ctx.ellipse(c.x,c.y,rad*pulse,rad*0.92*pulse,0,0,6.283);ctx.fill();
+      ctx.fillStyle='rgba(255,226,140,0.08)';
+      ctx.beginPath();ctx.ellipse(c.x,c.y,rad*0.55*pulse,rad*0.5*pulse,0,0,6.283);ctx.fill();}
     /* 8 rim lights so the ring reads as a built gate, not a circle */
     for(let k=0;k<8;k++){const a=k/8*6.283+simT*(isNext?0.9:0.25);
       ctx.fillStyle=isNext?'#fff3b0':'#bffcff';
@@ -666,6 +697,31 @@ function drawPuffs(){
 function uiS(){return Math.min(H/480,W/1150);}
 function drawPlane(){
   const cx=W/2, cy=H*0.72, S=(W<H?Math.max(uiS(),0.55):uiS())*0.88;
+  if(camMode==='chase'&&mode==='fly'){
+    /* airframe shadow on sea/terrain: height judgement at a glance */
+    const gnd=Math.max(terrainH(P.x,P.z),0),agl=P.y-gnd;
+    const sp=proj(P.x+agl*0.35,gnd+1,P.z+agl*0.2);
+    if(sp&&agl<420){const sw=clamp(150*sp.s,8,190)*clamp(1-agl/900,0.35,1);
+      ctx.fillStyle='rgba(2,10,20,'+(0.42*clamp(1-agl/460,0,1)).toFixed(3)+')';
+      ctx.beginPath();ctx.ellipse(sp.x,sp.y,sw,sw*0.20,P.roll*D2R*0.4,0,6.283);ctx.fill();}
+    /* landing light cone when low */
+    if(agl<260){if(drawPlane._lh!==H){drawPlane._lh=H;
+        drawPlane._lg=ctx.createLinearGradient(0,H*0.72,0,H);
+        drawPlane._lg.addColorStop(0,'rgba(255,240,190,0.20)');
+        drawPlane._lg.addColorStop(1,'rgba(255,240,190,0)');}
+      ctx.fillStyle=drawPlane._lg;ctx.beginPath();ctx.moveTo(cx-14*S,cy-40*S);
+      ctx.lineTo(cx-150*S,H);ctx.lineTo(cx+150*S,H);ctx.lineTo(cx+14*S,cy-40*S);
+      ctx.closePath();ctx.fill();}
+    /* wind streaks: speed and dive become visible, not just numeric */
+    if(P.spd>58){const n=Math.min(26,Math.floor((P.spd-52)*0.8));
+      ctx.strokeStyle='rgba(215,240,255,'+clamp((P.spd-58)/160,0.08,0.34).toFixed(3)+')';
+      ctx.lineWidth=2;
+      for(let i=0;i<n;i++){const a=(i*2.399+Math.floor(simT*9)*1.7)%6.283;
+        const r0=(150+((i*67+Math.floor(simT*420))%260))*S;
+        const x0=cx+Math.cos(a)*r0,y0=H*0.50+Math.sin(a)*r0*0.62;
+        ctx.beginPath();ctx.moveTo(x0,y0);
+        ctx.lineTo(x0+Math.cos(a)*(26+P.spd*0.5)*S,y0+Math.sin(a)*(16+P.spd*0.3)*S);ctx.stroke();}}
+  }
   ctx.save();ctx.translate(cx,cy);ctx.rotate(P.roll*D2R*0.55);
   ctx.translate(0,Math.sin(simT*2.1)*3*S);
   if(camMode==='cockpit'){drawCockpit(S);ctx.restore();return;}
@@ -688,7 +744,7 @@ function drawPlane(){
   /* aileron hinge lines + rib stitching on both wings */
   ctx.strokeStyle='rgba(90,20,16,0.5)';ctx.lineWidth=1.6*S;
   for(const side of[-1,1]){
-    ctx.beginPath();ctx.moveTo(side*70*S,16*S);ctx.lineTo(side*188*S,2*S);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(side*70*S,(16+side*lastRollIn*5)*S);ctx.lineTo(side*188*S,(2+side*lastRollIn*9)*S);ctx.stroke();
     for(let i=0;i<5;i++){const rx=side*(82+i*24)*S;
       ctx.beginPath();ctx.moveTo(rx,(8-i*2)*S);ctx.lineTo(rx,(24-i*3)*S);ctx.stroke();}
   }
@@ -879,6 +935,34 @@ function drawHUD(){
   ctx.beginPath();ctx.arc(W/2,H*0.46,15*S,0,6.283);ctx.stroke();
   ctx.beginPath();ctx.moveTo(W/2-30*S,H*0.46);ctx.lineTo(W/2-18*S,H*0.46);
   ctx.moveTo(W/2+18*S,H*0.46);ctx.lineTo(W/2+30*S,H*0.46);ctx.stroke();
+  if(mode==='fly'){ /* pitch ladder + flight-path marker: the dive is readable */
+    ctx.save();ctx.translate(W/2,H*0.46);ctx.rotate(-P.roll*D2R*0.85);
+    ctx.font='700 '+(12*S)+'px system-ui,sans-serif';ctx.textAlign='center';
+    for(const pd of[-20,-10,10,20]){const yy=(P.pitch-pd)*4.2*S;
+      if(Math.abs(yy)>120*S)continue;
+      ctx.strokeStyle=pd>0?'rgba(160,230,255,0.5)':'rgba(255,190,130,0.55)';ctx.lineWidth=1.8;
+      const wdt=(pd%20===0?68:46)*S;
+      ctx.beginPath();ctx.moveTo(-wdt,yy);ctx.lineTo(-34*S,yy);
+      ctx.moveTo(34*S,yy);ctx.lineTo(wdt,yy);ctx.stroke();
+      ctx.fillStyle='rgba(220,245,255,0.85)';ctx.fillText(Math.abs(pd),-wdt-14*S,yy+4*S);}
+    ctx.strokeStyle='rgba(255,255,255,0.65)';ctx.lineWidth=2; /* horizon */
+    const hy2=P.pitch*4.2*S;
+    if(Math.abs(hy2)<130*S){ctx.beginPath();ctx.moveTo(-96*S,hy2);ctx.lineTo(-40*S,hy2);
+      ctx.moveTo(40*S,hy2);ctx.lineTo(96*S,hy2);ctx.stroke();}
+    ctx.restore();
+    /* flight-path marker: where the plane is actually going */
+    const fpa=Math.atan2(P.vs,Math.max(12,P.spd))/D2R;
+    const fy=H*0.46+(P.pitch-fpa)*4.2*S;
+    ctx.strokeStyle='#8dffb0';ctx.lineWidth=2.6;
+    ctx.beginPath();ctx.arc(W/2,clamp(fy,H*0.16,H*0.80),9*S,0,6.283);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(W/2-22*S,clamp(fy,H*0.16,H*0.80));ctx.lineTo(W/2-10*S,clamp(fy,H*0.16,H*0.80));
+    ctx.moveTo(W/2+10*S,clamp(fy,H*0.16,H*0.80));ctx.lineTo(W/2+22*S,clamp(fy,H*0.16,H*0.80));
+    ctx.moveTo(W/2,clamp(fy,H*0.16,H*0.80)-10*S);ctx.lineTo(W/2,clamp(fy,H*0.16,H*0.80)-18*S);ctx.stroke();
+    if(P.vs<-17&&P.y>90){ctx.font='900 '+(21*S)+'px system-ui,sans-serif';ctx.textAlign='center';
+      ctx.strokeStyle='rgba(4,16,31,0.9)';ctx.lineWidth=5*S;
+      const dt2='▼ STEEP DIVE '+Math.abs(P.vs).toFixed(0)+' m/s — ease ↑ to flare';
+      ctx.strokeText(dt2,W/2,H*0.585);ctx.fillStyle='#ffb84e';ctx.fillText(dt2,W/2,H*0.585);}
+  }
   if(ringIdx<RINGS.length&&mode==='fly'){
     const r=RINGS[ringIdx],dist=Math.hypot(r.x-P.x,r.z-P.z);
     const bearing=(Math.atan2(r.x-P.x,r.z-P.z)/D2R+360)%360;
@@ -965,7 +1049,7 @@ function drawOverlays(){
     ctx.font='700 '+(19*S)+'px system-ui,sans-serif';ctx.fillStyle='#a8e6ff';
     ctx.fillText('P resume · R restart · C camera · V sound',W/2,H/2+34*S);
   }else if(mode==='over'){
-    const [x,y]=panel(680*S,308*S,-34*S);
+    const [x,y]=panel(680*S,344*S,-34*S);
     ctx.textAlign='center';
     ctx.font='900 '+(46*S)+'px system-ui,sans-serif';
     ctx.fillStyle=won?'#8dffb0':'#ff8a7a';
@@ -973,11 +1057,17 @@ function drawOverlays(){
     let rs=19*S;ctx.font='700 '+rs+'px system-ui,sans-serif';while(ctx.measureText(endReason).width>640*S&&rs>11*S){rs-=S;ctx.font='700 '+rs+'px system-ui,sans-serif';}ctx.fillStyle='#d8f4ff';
     ctx.fillText(endReason,W/2,y+100*S);
     const delivered=DROPS.filter(d=>d.hit).length;
-    const rows=[['Sky rings threaded',ringIdx+' / 18'],['Cargo delivered',delivered+' / 4'],
-                ['Time to dawn',Math.max(0,Math.floor(timer/60))+':'+String(Math.max(0,Math.floor(timer%60))).padStart(2,'0')],
-                ['Fuel remaining',Math.round(fuel)+'%'],['FINAL SCORE',String(score)]];
+    const grade=!won?'—':score>=8200?'S':score>=6800?'A':score>=5200?'B':'C';
+    ctx.font='900 '+(30*S)+'px system-ui,sans-serif';ctx.textAlign='center';
+    ctx.fillStyle=grade==='S'?'#ffd23e':'#a8e6ff';
+    if(won)ctx.fillText('ROUTE GRADE  '+grade,W/2,y+132*S);
+    const rows=[['Sky rings '+ringIdx+'/18 · cargo '+delivered+'/4',String(scoreParts.rings+scoreParts.cargo)],
+                ['Touchdowns',String(scoreParts.landing)],
+                ['Storm / dawn / fuel bonus',String(scoreParts.bonus)],
+                ['Time to dawn '+Math.max(0,Math.floor(timer/60))+':'+String(Math.max(0,Math.floor(timer%60))).padStart(2,'0')+' · fuel '+Math.round(fuel)+'%',bestScore>score?'best '+bestScore:'★ new best'],
+                ['FINAL SCORE',String(score)]];
     rows.forEach((r,i)=>{
-      const ry=y+(142+i*32)*S;
+      const ry=y+((won?166:142)+i*30)*S;
       ctx.textAlign='left';ctx.font='700 '+(19*S)+'px system-ui,sans-serif';ctx.fillStyle='#a8cfe8';
       ctx.fillText(r[0],W/2-230*S,ry);
       ctx.textAlign='right';ctx.font='900 '+(22*S)+'px system-ui,sans-serif';
@@ -985,7 +1075,7 @@ function drawOverlays(){
     });
     ctx.textAlign='center';ctx.font='900 '+(23*S)+'px system-ui,sans-serif';
     ctx.fillStyle=Math.floor(simT*1.6)%2?'#8dffb0':'#ffffff';
-    ctx.fillText('▶  PRESS R TO FLY AGAIN',W/2,y+142*S+5*32*S+6*S);
+    ctx.fillText('▶  PRESS R TO FLY AGAIN',W/2,y+((won?166:142)+5*30+8)*S);
   }
 }
 function render(){
@@ -1040,6 +1130,39 @@ if(new URLSearchParams(location.search).get('test')){
   const pre=document.createElement('pre');pre.id='test-results';
   pre.textContent=JSON.stringify(out);document.body.appendChild(pre);
 }
+/* measured audio QA: ?audiotest=1 drives the real WebAudio graph and
+   reports RMS/peak per sound from the analyser tap (QA only) */
+if(new URLSearchParams(location.search).get('audiotest')){
+  fit();reset();mode='fly';ensureAudio();
+  const out={state:AC?AC.state:'none',sounds:{}};
+  const buf=new Float32Array(2048);
+  function level(){if(!analyser)return{rms:0,peak:0};analyser.getFloatTimeDomainData(buf);
+    let sum=0,pk=0;for(const v of buf){sum+=v*v;pk=Math.max(pk,Math.abs(v));}
+    return{rms:+Math.sqrt(sum/buf.length).toFixed(4),peak:+pk.toFixed(4)};}
+  const phases=[
+    ['engine+wind cruise',()=>{P.thr=0.85;P.spd=72;for(let i=0;i<20;i++)step(1/30);}],
+    ['ring chime',()=>chime(740,0.3)],
+    ['cargo whistle',()=>dropCargo()],
+    ['stall beep',()=>chime(1180,0.13,'square')],
+    ['win arpeggio',()=>{chime(660,0.5);setTimeout(()=>chime(880,0.6),180);}]
+  ];
+  let pi=0;
+  (function next(){
+    if(pi>=phases.length){out.pass=Object.values(out.sounds).every(v=>v.peak>0.01);
+      document.title='AURORA-AUDIO '+(out.pass?'PASS':'FAIL');
+      const pre=document.createElement('pre');pre.id='audio-results';
+      pre.textContent=JSON.stringify(out);document.body.appendChild(pre);return;}
+    const [name,fn]=phases[pi++];let best={rms:0,peak:0};fn();
+    let n=0;const iv=setInterval(()=>{const l=level();
+      if(l.peak>best.peak)best=l;
+      if(++n>14){clearInterval(iv);out.sounds[name]=best;next();}},40);
+  })();
+}
+/* QA state hook (read-only snapshot for automated playtests) */
+window.__aurora={get state(){return{mode:mode,ringIdx:ringIdx,score:score,
+  cargoLeft:cargoLeft,fuel:+fuel.toFixed(1),timer:+timer.toFixed(1),
+  x:Math.round(P.x),z:Math.round(P.z),y:Math.round(P.y),spd:+P.spd.toFixed(1),
+  vs:+P.vs.toFixed(1),hdg:Math.round(P.hdg),guide:guide};}};
 /* deterministic screenshot states: ?shot=1..4, real game state, fixed seed */
 const shot=new URLSearchParams(location.search).get('test')?null:new URLSearchParams(location.search).get('shot');
 if(shot){
@@ -1059,14 +1182,14 @@ if(shot){
     say('Final ring ahead — Far Post strip lit beyond it. Parcel away!');
   }else if(shot==='4'){ /* win debrief over the home island */
     mode='fly';simT=21.3;ringIdx=18;for(const r of RINGS)r.done=true;
-    score=6900;cargoLeft=0;timer=96;fuel=34;
+    score=6900;cargoLeft=0;timer=96;fuel=34;scoreParts={rings:5200,cargo:1400,landing:300,bonus:0};
     for(const d of DROPS)d.hit=true;
     P={x:-420,z:-330,y:210,hdg:55,pitch:2,roll:-8,spd:54,thr:0.6,vs:1};
     finish(true,'Wheels down on Kestrel Home strip before dawn. The night post is delivered.');
   }
   /* keep painting the frozen state so headless captures present a frame */
   (function shotFrame(){render();requestAnimationFrame(shotFrame);})();
-}else if(!new URLSearchParams(location.search).get('test')){
+}else if(!new URLSearchParams(location.search).get('test')&&!new URLSearchParams(location.search).get('audiotest')){
   fit();
   let last=performance.now();
   function frame(now){
